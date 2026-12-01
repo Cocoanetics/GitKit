@@ -45,6 +45,7 @@ jobs:
           swiftlint --version
           test "$(swiftlint --version)" = "$(cat .swiftlint-version)"
       - name: Verify Linux rule support
+        shell: bash
         # The static binary has no SourceKit. All current rules work without
         # it; fail explicitly if the configuration ever enables one that doesn't.
         run: |
