@@ -29,6 +29,8 @@ import PackageDescription
 //   • remote.c is shimmed the same way so a negative fetch refspec keeps
 //     the refs it excludes out of the ref updates and FETCH_HEAD, as git
 //     does; upstream libgit2 only leaves them out of the negotiation.
+//   • submodule.c is shimmed so relative local origins resolve against the
+//     owning repository's workdir before resolving relative submodule URLs.
 //   • config_file.c is shimmed the same way so `git config set/unset` count
 //     only the entries of the file being written, not those an `[include]`
 //     file repeats, as git does, and a host can authorise the `[include]`
@@ -154,6 +156,10 @@ var excludes: [String] = [
     // Compiled via Sources/Clibgit2Patches/remote_patched.c, whose ref
     // updates honour negative fetch refspecs.
     "src/libgit2/remote.c",
+
+    // Compiled via Sources/Clibgit2Patches/submodule_patched.c, which anchors
+    // relative local origins to the owning repository's workdir.
+    "src/libgit2/submodule.c",
 
     // Compiled via Sources/Clibgit2Patches/config_patched.c, which adds
     // the atomic replacement of a config's command-line levels.
