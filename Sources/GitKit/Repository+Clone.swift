@@ -121,6 +121,7 @@ extension Repository {
         preparing preparation: RepositoryPreparation?
     ) throws -> Repository {
         Libgit2.ensureInitialized()
+        let directoryExisted = FileManager.default.fileExists(atPath: directory.path)
 
         var opts = git_clone_options()
         try check(git_clone_options_init(&opts, UInt32(GIT_CLONE_OPTIONS_VERSION)))
@@ -197,13 +198,94 @@ extension Repository {
         // No `From`/per-ref block on clone — real git just prints
         // `Cloning into '…'` (handled by the CLI subcommand) plus the
         // transfer progress lines we already emitted.
-        if let prepared = try preparationBox?.finish(cloned: out) {
-            return prepared
-        }
+        let prepared = try preparationBox?.finish(cloned: out)
         guard let out else {
             throw Libgit2Error(code: -1, klass: 0, message: "git_clone returned no repository")
         }
-        return Repository(pointer: out)
+        let cloned = prepared ?? Repository(pointer: out)
+        do {
+            try cloned.preserveEmptyCloneHead()
+        } catch {
+            cloned.invalidate()
+            git_repository_free(out)
+            if directoryExisted {
+                for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
+                    try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+                }
+            } else {
+                try? FileManager.default.removeItem(at: directory)
+            }
+            throw error
+        }
+        return cloned
+    }
+
+    /// libgit2 uses the local initial branch when an empty remote advertises
+    /// no HEAD. Recover the remote's unborn branch when it is available, as
+    /// git clone does. Only a local source can report it: the vendored smart
+    /// transport speaks protocol v0, which advertises no refs (and so no HEAD
+    /// symref) for an empty repository, and has no protocol v2 `unborn`.
+    /// Network clones therefore keep the local default without reconnecting.
+    private func preserveEmptyCloneHead() throws {
+        let unborn = git_repository_head_unborn(repo)
+        try check(unborn)
+        guard unborn == 1 else { return }
+        let restoreThreadPolicy = includePolicy.map { ConfigIncludePolicyBox($0).setForCurrentThread() }
+        defer { restoreThreadPolicy?() }
+
+        var remote: OpaquePointer?
+        try check(git_remote_lookup(&remote, repo, "origin"))
+        defer { git_remote_free(remote) }
+        guard let remote, let url = git_remote_url(remote) else { return }
+        let location = String(cString: url) // Includes the prepared config's insteadOf rewrite.
+        guard ProgressReporter.isLocalURL(location),
+              let target = Self.emptyLocalCloneHead(at: location) else { return }
+        let prefix = "refs/heads/"
+        guard target.hasPrefix(prefix), target.count > prefix.count else { return }
+        var valid: Int32 = 0
+        guard git_reference_name_is_valid(&valid, target) == 0, valid != 0 else { return }
+
+        // update_head_to_default wrote tracking for the local initial branch.
+        // Remove only those generated entries, leaving other branch config alone.
+        // git_clone requires HEAD to name init.defaultBranch, so both agree here.
+        let configured = try configGet("init.defaultBranch") ?? ""
+        let previousName = configured.isEmpty ? "master" : configured
+        let previous = prefix + previousName
+        if previous != target,
+           try configGet("branch.\(previousName).remote", scope: .local) == "origin",
+           try configGet("branch.\(previousName).merge", scope: .local) == previous {
+            try configUnset("branch.\(previousName).remote")
+            try configUnset("branch.\(previousName).merge")
+        }
+        try check(git_repository_set_head(repo, target))
+        let name = String(target.dropFirst(prefix.count))
+        try configSet("branch.\(name).remote", "origin")
+        try configSet("branch.\(name).merge", target)
+    }
+
+    /// The local transport omits an unborn HEAD entirely. Read it from the
+    /// source itself, but only when there are no refs (a broken HEAD in a
+    /// non-empty remote must retain libgit2's existing behavior).
+    private static func emptyLocalCloneHead(at location: String) -> String? {
+        let path: String
+        if location.hasPrefix("file://") {
+            guard let url = URL(string: location), url.isFileURL else { return nil }
+            path = url.path
+        } else {
+            path = location
+        }
+        var source: OpaquePointer?
+        guard git_repository_open(&source, path) == 0 else { return nil }
+        defer { git_repository_free(source) }
+        var iterator: UnsafeMutablePointer<git_reference_iterator>?
+        guard git_reference_iterator_new(&iterator, source) == 0 else { return nil }
+        defer { git_reference_iterator_free(iterator) }
+        var name: UnsafePointer<CChar>?
+        guard git_reference_next_name(&name, iterator) == GIT_ITEROVER.rawValue else { return nil }
+        var head: OpaquePointer?
+        guard git_reference_lookup(&head, source, "HEAD") == 0 else { return nil }
+        defer { git_reference_free(head) }
+        return git_reference_symbolic_target(head).map { String(cString: $0) }
     }
 
     // MARK: Fetch
