@@ -204,7 +204,7 @@ extension Repository {
         }
         let cloned = prepared ?? Repository(pointer: out)
         do {
-            try cloned.preserveEmptyCloneHead(credentials: credentials)
+            try cloned.preserveEmptyCloneHead()
         } catch {
             cloned.invalidate()
             git_repository_free(out)
@@ -222,8 +222,11 @@ extension Repository {
 
     /// libgit2 uses the local initial branch when an empty remote advertises
     /// no HEAD. Recover the remote's unborn branch when it is available, as
-    /// git clone does. A normal clone never opens or connects to the source again.
-    private func preserveEmptyCloneHead(credentials: CredentialProvider?) throws {
+    /// git clone does. Only a local source can report it: the vendored smart
+    /// transport speaks protocol v0, which advertises no refs (and so no HEAD
+    /// symref) for an empty repository, and has no protocol v2 `unborn`.
+    /// Network clones therefore keep the local default without reconnecting.
+    private func preserveEmptyCloneHead() throws {
         let unborn = git_repository_head_unborn(repo)
         try check(unborn)
         guard unborn == 1 else { return }
@@ -235,14 +238,10 @@ extension Repository {
         defer { git_remote_free(remote) }
         guard let remote, let url = git_remote_url(remote) else { return }
         let location = String(cString: url) // Includes the prepared config's insteadOf rewrite.
-        let target: String?
-        if ProgressReporter.isLocalURL(location) {
-            target = Self.emptyLocalCloneHead(at: location)
-        } else {
-            target = Self.emptyAdvertisedCloneHead(remote: remote, credentials: credentials)
-        }
+        guard ProgressReporter.isLocalURL(location),
+              let target = Self.emptyLocalCloneHead(at: location) else { return }
         let prefix = "refs/heads/"
-        guard let target, target.hasPrefix(prefix), target.count > prefix.count else { return }
+        guard target.hasPrefix(prefix), target.count > prefix.count else { return }
         var valid: Int32 = 0
         guard git_reference_name_is_valid(&valid, target) == 0, valid != 0 else { return }
 
@@ -287,34 +286,6 @@ extension Repository {
         guard git_reference_lookup(&head, source, "HEAD") == 0 else { return nil }
         defer { git_reference_free(head) }
         return git_reference_symbolic_target(head).map { String(cString: $0) }
-    }
-
-    /// git_clone frees its connected remote before returning. Only for an
-    /// unborn result, reconnect to inspect any HEAD symref the transport can
-    /// already report. Discovery is best effort; missing information keeps
-    /// the local default, without adding protocol v2 unborn negotiation.
-    private static func emptyAdvertisedCloneHead(
-        remote: OpaquePointer, credentials: CredentialProvider?
-    ) -> String? {
-        withCallbacksPayload(credentials: credentials, reporter: nil) {
-            credCB, _, _, _, _, _, _, _, payload in
-            var callbacks = git_remote_callbacks()
-            guard git_remote_init_callbacks(&callbacks, UInt32(GIT_REMOTE_CALLBACKS_VERSION)) == 0 else {
-                return nil
-            }
-            callbacks.credentials = credCB
-            callbacks.payload = payload
-            guard git_remote_connect(remote, GIT_DIRECTION_FETCH, &callbacks, nil, nil) == 0 else { return nil }
-            defer { git_remote_disconnect(remote) }
-            var heads: UnsafeMutablePointer<UnsafePointer<git_remote_head>?>?
-            var count = 0
-            guard git_remote_ls(&heads, &count, remote) == 0, count == 1,
-                  let head = heads?.pointee, let name = head.pointee.name,
-                  String(cString: name) == "HEAD" else { return nil }
-            var oid = head.pointee.oid
-            guard git_oid_is_zero(&oid) != 0 else { return nil }
-            return head.pointee.symref_target.map { String(cString: $0) }
-        }
     }
 
     // MARK: Fetch
