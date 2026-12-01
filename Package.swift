@@ -31,6 +31,7 @@ import PackageDescription
 //     does; upstream libgit2 only leaves them out of the negotiation.
 //   • submodule.c is shimmed so relative local origins resolve against the
 //     owning repository's workdir before resolving relative submodule URLs.
+//     Relative resolution also preserves the root slash in file:/// origins.
 //   • config_file.c is shimmed the same way so `git config set/unset` count
 //     only the entries of the file being written, not those an `[include]`
 //     file repeats, as git does, and a host can authorise the `[include]`

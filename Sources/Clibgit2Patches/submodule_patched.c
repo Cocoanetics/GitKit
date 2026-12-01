@@ -1,5 +1,5 @@
 /*
- * GitKit shim — resolve relative local origins against their owning workdir.
+ * GitKit shim — resolve relative submodule URLs against local origins.
  *
  * submodule.c's get_url_base() copies the default remote URL verbatim. If
  * that origin is a relative local path, applying a relative .gitmodules URL
@@ -9,10 +9,11 @@
  *
  * Within submodule.c only, route its single git_fs_path_apply_relative()
  * call through a wrapper that first anchors a relative local base to the
- * owning repository's workdir. Rooted paths and URLs (including SCP-like
- * origins) retain libgit2's existing resolution. A separator before the
- * first colon makes the base a local path, as in Git. Use
- * lexical path helpers so syncing does not require the remote to exist.
+ * owning repository's workdir. A separator before the first colon makes
+ * the base a local path, as in Git. Use lexical path helpers so syncing
+ * does not require the remote to exist.
+ * For file:/// origins, protect the path's root slash as well as file://
+ * from relative resolution. Other URLs retain libgit2's existing resolution.
  * The upstream source remains pristine.
  */
 #include "submodule.h"
@@ -52,7 +53,14 @@ static int gitkit_submodule_apply_relative(
 		git_str_swap(base, &anchored);
 	}
 
-	error = git_fs_path_apply_relative(base, relative);
+	if (!git__prefixcmp(base->ptr, "file:///")) {
+		/* The default URL ceiling protects only file://, dropping the
+		 * leading slash of an empty-authority URL's absolute path. */
+		if (!(error = git_str_joinpath(base, base->ptr, relative)))
+			error = git_fs_path_resolve_relative(base, strlen("file:///"));
+	} else {
+		error = git_fs_path_apply_relative(base, relative);
+	}
 
 out:
 	git_str_dispose(&anchored);
