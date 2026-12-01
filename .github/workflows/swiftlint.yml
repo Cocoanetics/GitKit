@@ -19,9 +19,9 @@ jobs:
     # Pin SwiftLint to the version in .swiftlint-version — the same file the
     # local pre-commit hook (Scripts/hooks/pre-commit) reads — so the lint
     # gate is reproducible: a new Homebrew release can't silently change a
-    # rule and fail a PR that passed locally. The release ships a universal
-    # (x86_64 + arm64) binary, so it runs natively on the arm64 macOS runner.
-    runs-on: macos-latest
+    # rule and fail a PR that passed locally. Use the static Linux binary
+    # so linting needs neither a macOS runner nor Swift runtime libraries.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       # No submodules — vendor/libgit2 is excluded from linting and
@@ -31,11 +31,30 @@ jobs:
         run: |
           version="$(cat .swiftlint-version)"
           curl -fsSL -o swiftlint.zip \
-            "https://github.com/realm/SwiftLint/releases/download/${version}/portable_swiftlint.zip"
+            "https://github.com/realm/SwiftLint/releases/download/${version}/swiftlint_linux_amd64.zip"
           mkdir -p "$RUNNER_TEMP/swiftlint"
-          unzip -oq swiftlint.zip -d "$RUNNER_TEMP/swiftlint"
+          unzip -oq swiftlint.zip swiftlint-static -d "$RUNNER_TEMP/swiftlint"
+          mv "$RUNNER_TEMP/swiftlint/swiftlint-static" "$RUNNER_TEMP/swiftlint/swiftlint"
+          chmod +x "$RUNNER_TEMP/swiftlint/swiftlint"
           echo "$RUNNER_TEMP/swiftlint" >> "$GITHUB_PATH"
+          # Without SourceKit, SwiftLint assumes Swift 5. Use the package's
+          # minimum toolchain version so newer syntax rules still run.
+          echo "SWIFTLINT_SWIFT_VERSION=$(sed -n 's/^\/\/ swift-tools-version: //p' Package.swift)" >> "$GITHUB_ENV"
       - name: SwiftLint version
-        run: swiftlint --version
+        run: |
+          swiftlint --version
+          test "$(swiftlint --version)" = "$(cat .swiftlint-version)"
+      - name: Verify Linux rule support
+        shell: bash
+        # The static binary has no SourceKit. All current rules work without
+        # it; fail explicitly if the configuration ever enables one that doesn't.
+        run: |
+          swiftlint rules --enabled | awk -F '|' '
+            $8 ~ /yes/ {
+              print "SourceKit rule unsupported by static Linux SwiftLint:" $2
+              unsupported = 1
+            }
+            END { exit unsupported }
+          '
       - name: Lint
         run: swiftlint lint --strict --quiet
