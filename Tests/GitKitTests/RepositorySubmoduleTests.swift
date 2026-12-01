@@ -95,6 +95,11 @@ struct RepositorySubmoduleTests {
         ("git@example.com:remotes/super.git", "git@example.com:remotes/sub.git", false),
         ("git@example.com:mirrors/team:archive/super.git", "git@example.com:mirrors/team:archive/sub.git", false),
         ("file://localhost/remotes/super.git", "file://localhost/remotes/sub.git", false),
+        ("file:///remotes/super.git", "file:///remotes/sub.git", false),
+        ("file:///remotes/super.git/", "file:///remotes/sub.git", false),
+        ("file:///remote%20dir/super.git", "file:///remote%20dir/sub.git", false),
+        ("file:///super.git", "file:///sub.git", false),
+        ("file:///C:/remotes/super.git", "file:///C:/remotes/sub.git", false),
         ("/remotes/super.git", "/remotes/sub.git", false),
         ("C:/remotes/super.git", "C:/remotes/sub.git", false),
         ("C:remotes/super.git", "C:remotes/sub.git", false)
@@ -116,6 +121,72 @@ struct RepositorySubmoduleTests {
         } else {
             #expect(resolved == expected)
         }
+    }
+
+    @Test("sync after a branch switch fetches a new pin from a changed relative URL", arguments: [false, true])
+    func syncChangedRelativeURLBeforeFetch(fileURLOrigin: Bool) throws {
+        defer { fixtures.removeAll() }
+        let project = try fixtures.directory("RelativeSubmoduleURL").resolvingSymlinksInPath()
+        let origin = project.appendingPathComponent("origin.git", isDirectory: true)
+        let oldRemote = project.appendingPathComponent("sub.git")
+        let newRemote = project.appendingPathComponent("sub-new.git")
+        let subSource = try makeRepo(name: "MovedSubmoduleSource")
+        try runGit(["clone", "--bare", subSource.path, oldRemote.path], in: project)
+        try runGit(["clone", "--bare", oldRemote.path, newRemote.path], in: project)
+        try runGit(["commit", "--allow-empty", "-m", "pin only at new location"], in: subSource)
+        try runGit(["push", newRemote.path, "main"], in: subSource)
+        let newPin = try Repository.open(at: subSource).resolveOID("HEAD")
+        #expect(throws: Libgit2Error.self) { try Repository.open(at: oldRemote).resolveOID(newPin) }
+
+        let superSource = try makeRepo(name: "MovedSuperprojectSource")
+        try runGit(["-c", "protocol.file.allow=always", "submodule", "add",
+                    oldRemote.path, "middle-sub"], in: superSource)
+        try runGit(["config", "--file", ".gitmodules", "submodule.middle-sub.url", "../sub.git"], in: superSource)
+        try runGit(["add", ".gitmodules"], in: superSource)
+        try runGit(["commit", "-m", "add submodule"], in: superSource)
+        try runGit(["checkout", "-b", "moved"], in: superSource)
+        try runGit(["config", "--file", ".gitmodules", "submodule.middle-sub.url", "../sub-new.git"], in: superSource)
+        try runGit(["add", ".gitmodules"], in: superSource)
+        try runGit(["update-index", "--cacheinfo", "160000", newPin, "middle-sub"], in: superSource)
+        try runGit(["commit", "-m", "move submodule and update pin"], in: superSource)
+        try runGit(["clone", "--bare", superSource.path, origin.path], in: project)
+
+        let checkout = project.appendingPathComponent("checkout")
+        try runGit(["clone", "--branch", "main", origin.path, checkout.path], in: project)
+        try runGit(["remote", "remove", "origin"], in: checkout)
+        let repo = try Repository.open(at: checkout)
+        if fileURLOrigin {
+            try repo.addRemote(name: "origin", url: origin)
+        } else {
+            try repo.addRemote(name: "origin", remote: origin.path)
+        }
+        try repo.fetch(remote: "origin", refspec: "refs/heads/*:refs/remotes/origin/*", progress: { _ in })
+        let worktree = project.appendingPathComponent("worktree")
+        try repo.worktreeAdd(path: worktree, branch: "agent", startPoint: "main")
+        try runGit(["-c", "protocol.file.allow=always", "submodule", "update", "--init"], in: worktree)
+        let worktreeRepo = try Repository.open(at: worktree)
+        let subRepo = try Repository.open(at: worktree.appendingPathComponent("middle-sub"))
+
+        func expectedRemote(_ remote: URL) -> String {
+            fileURLOrigin ? remote.absoluteString : remote.path
+        }
+
+        #expect(try subRepo.configGet("remote.origin.url") == expectedRemote(oldRemote))
+        #expect(throws: Libgit2Error.self) { try subRepo.resolveOID(newPin) }
+        try worktreeRepo.submoduleSync()
+        #expect(try worktreeRepo.configGet("submodule.middle-sub.url") == expectedRemote(oldRemote))
+        #expect(try subRepo.configGet("remote.origin.url") == expectedRemote(oldRemote))
+
+        try worktreeRepo.checkout(ref: "origin/moved")
+        #expect(try worktreeRepo.configGet("submodule.middle-sub.url") == expectedRemote(oldRemote))
+        try worktreeRepo.submoduleSync()
+        #expect(try worktreeRepo.configGet("submodule.middle-sub.url") == expectedRemote(newRemote))
+        #expect(try subRepo.configGet("remote.origin.url") == expectedRemote(newRemote))
+        try subRepo.fetch(remote: "origin", refspec: "refs/heads/main:refs/remotes/origin/main", progress: { _ in })
+        #expect(try subRepo.resolveOID(newPin) == newPin)
+        #expect(try subRepo.resolveOID("refs/remotes/origin/main") == newPin)
+        try subRepo.checkout(ref: newPin)
+        #expect(try subRepo.resolveOID("HEAD") == newPin)
     }
 
     @Test("initial and repeated recursive sync fetch new pins with a relative local origin and unrelated process cwd",
