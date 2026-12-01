@@ -84,17 +84,22 @@ struct RepositorySubmoduleTests {
     }
 
     @Test("relative local origins resolve against the owning workdir; other origins keep their URL form", arguments: [
-        ("../remotes/super.git", "../remotes/sub.git"),
-        ("./remotes/super.git", "remotes/sub.git"),
-        ("remotes/super.git", "remotes/sub.git"),
-        ("ssh://git@example.com/remotes/super.git", "ssh://git@example.com/remotes/sub.git"),
-        ("https://example.com/remotes/super.git", "https://example.com/remotes/sub.git"),
-        ("git@example.com:remotes/super.git", "git@example.com:remotes/sub.git"),
-        ("file://localhost/remotes/super.git", "file://localhost/remotes/sub.git"),
-        ("/remotes/super.git", "/remotes/sub.git"),
-        ("C:/remotes/super.git", "C:/remotes/sub.git")
+        ("../remotes/super.git", "../remotes/sub.git", true),
+        ("./remotes/super.git", "remotes/sub.git", true),
+        ("remotes/super.git", "remotes/sub.git", true),
+        ("./mirrors/team:archive/super.git", "mirrors/team:archive/sub.git", true),
+        ("mirrors/team:archive/super.git", "mirrors/team:archive/sub.git", true),
+        ("../mirrors/team:archive/super.git", "../mirrors/team:archive/sub.git", true),
+        ("ssh://git@example.com/remotes/super.git", "ssh://git@example.com/remotes/sub.git", false),
+        ("https://example.com/remotes/super.git", "https://example.com/remotes/sub.git", false),
+        ("git@example.com:remotes/super.git", "git@example.com:remotes/sub.git", false),
+        ("git@example.com:mirrors/team:archive/super.git", "git@example.com:mirrors/team:archive/sub.git", false),
+        ("file://localhost/remotes/super.git", "file://localhost/remotes/sub.git", false),
+        ("/remotes/super.git", "/remotes/sub.git", false),
+        ("C:/remotes/super.git", "C:/remotes/sub.git", false),
+        ("C:remotes/super.git", "C:remotes/sub.git", false)
     ])
-    func resolveURLAgainstOwningWorkdir(origin: String, expected: String) throws {
+    func resolveURLAgainstOwningWorkdir(origin: String, expected: String, relativeToWorkdir: Bool) throws {
         defer { fixtures.removeAll() }
         let work = try makeRepo(name: "ResolveSubmoduleURL").resolvingSymlinksInPath()
         try runGit(["remote", "add", "origin", origin], in: work)
@@ -103,23 +108,24 @@ struct RepositorySubmoduleTests {
         defer { git_buf_dispose(&result) }
         try check(git_submodule_resolve_url(&result, repo.repo, "../sub.git"))
         let resolved = String(cString: try #require(result.ptr))
-        if expected.hasPrefix("/") || expected.contains(":") {
-            #expect(resolved == expected)
-        } else {
+        if relativeToWorkdir {
             try #require(resolved.hasPrefix("/"))
             let destination = URL(fileURLWithPath: resolved).standardizedFileURL
             let owningWorkdir = try #require(repo.workdirURL)
             #expect(destination.path == owningWorkdir.appendingPathComponent(expected).standardizedFileURL.path)
+        } else {
+            #expect(resolved == expected)
         }
     }
 
-    @Test("initial and repeated recursive sync fetch new pins with a relative local origin and unrelated process cwd")
-    func recursiveSyncResolvesRelativeLocalOriginsBeforeFetch() throws {
+    @Test("initial and repeated recursive sync fetch new pins with a relative local origin and unrelated process cwd",
+          arguments: ["super.git", "super:mirror.git"])
+    func recursiveSyncResolvesRelativeLocalOriginsBeforeFetch(superRemoteName: String) throws {
         defer { fixtures.removeAll() }
         let project = try fixtures.directory("project").resolvingSymlinksInPath()
         let remotes = project.appendingPathComponent("remotes")
         try FileManager.default.createDirectory(at: remotes, withIntermediateDirectories: true)
-        let superRemote = remotes.appendingPathComponent("super.git")
+        let superRemote = remotes.appendingPathComponent(superRemoteName)
         let subRemote = remotes.appendingPathComponent("sub.git")
         let nestedRemote = remotes.appendingPathComponent("nested.git")
         let nestedSource = try makeRepo(name: "NestedSource")
@@ -145,7 +151,10 @@ struct RepositorySubmoduleTests {
         try runGit(["clone", superRemote.path, checkout.path], in: project)
         try runGit(["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"],
                    in: checkout)
-        try runGit(["remote", "set-url", "origin", "../remotes/super.git"], in: checkout)
+        // ../sub.git removes the colon-containing final component, so fetch
+        // exercises origin resolution without expanding transport classification.
+        let relativeOrigin = "../remotes/\(superRemoteName)"
+        try runGit(["remote", "set-url", "origin", relativeOrigin], in: checkout)
         let middle = checkout.appendingPathComponent("middle-sub")
         let inner = middle.appendingPathComponent("inner-sub")
         let repo = try Repository.open(at: checkout)
@@ -180,7 +189,7 @@ struct RepositorySubmoduleTests {
 
         for phase in ["initial", "repeated"] {
             try repo.submoduleSync(recursive: true)
-            #expect(try config("remote.origin.url", in: checkout) == "../remotes/super.git")
+            #expect(try config("remote.origin.url", in: checkout) == relativeOrigin)
             #expect(try localConfig("submodule.middle-sub.url", in: checkout) == subRemote.path)
             #expect(try localConfig("remote.origin.url", in: middle) == subRemote.path)
             #expect(try localConfig("submodule.inner-sub.url", in: middle) == nestedRemote.path)

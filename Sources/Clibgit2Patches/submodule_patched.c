@@ -9,14 +9,29 @@
  *
  * Within submodule.c only, route its single git_fs_path_apply_relative()
  * call through a wrapper that first anchors a relative local base to the
- * owning repository's workdir. Rooted paths and colon-containing URLs
- * (including SCP-like origins) retain libgit2's existing resolution. Use
+ * owning repository's workdir. Rooted paths and URLs (including SCP-like
+ * origins) retain libgit2's existing resolution. A separator before the
+ * first colon makes the base a local path, as in Git. Use
  * lexical path helpers so syncing does not require the remote to exist.
  * The upstream source remains pristine.
  */
 #include "submodule.h"
 #include "repository.h"
 #include "fs_path.h"
+
+static int gitkit_submodule_base_is_local(const char *base)
+{
+	const char *p;
+
+	for (p = base; *p; p++) {
+		if (*p == ':')
+			return 0;
+		if (git_fs_path_is_dirsep(*p))
+			return 1;
+	}
+
+	return 1;
+}
 
 static int gitkit_submodule_apply_relative(
 	git_str *base, const char *relative, git_repository *repo)
@@ -25,7 +40,7 @@ static int gitkit_submodule_apply_relative(
 	int error;
 
 	if (base->size && git_fs_path_root(base->ptr) < 0 &&
-	    !strchr(base->ptr, ':')) {
+	    gitkit_submodule_base_is_local(base->ptr)) {
 		if ((error = git_repository__ensure_not_bare(
 				repo, "resolve relative submodule URL")) < 0 ||
 		    (error = git_str_joinpath(&anchored,
