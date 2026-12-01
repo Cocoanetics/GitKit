@@ -112,6 +112,24 @@ struct RepositoryEmptyCloneTests {
         #expect(try clone.configGet("branch.\(Self.localBranch).merge") == nil)
     }
 
+    @Test("changing only init.defaultBranch leaves the prepared repository non-empty")
+    func emptyCloneWithOnlyConfiguredDefault() throws {
+        defer { fixtures.removeAll() }
+        let (originURL, _) = try makeOrigin(branch: "trunk")
+        let destination = fixtures.url("clone")
+
+        // git_repository_is_empty requires HEAD to name init.defaultBranch, so
+        // git_clone writes tracking only when both agree.
+        #expect(throws: Libgit2Error.self) {
+            try Repository.clone(
+                fromRemote: originURL.path, to: destination, progress: Self.silent,
+                preparation: RepositoryPreparation { repository in
+                    try repository.configSet("init.defaultBranch", Self.localBranch)
+                })
+        }
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
     @Test("an explicit branch still rejects an empty remote", arguments: ["main", "missing"])
     func explicitBranchOnEmptyRemote(branch: String) throws {
         defer { fixtures.removeAll() }

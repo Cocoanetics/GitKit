@@ -248,6 +248,7 @@ extension Repository {
 
         // update_head_to_default wrote tracking for the local initial branch.
         // Remove only those generated entries, leaving other branch config alone.
+        // git_clone requires HEAD to name init.defaultBranch, so both agree here.
         let configured = try configGet("init.defaultBranch") ?? ""
         let previousName = configured.isEmpty ? "master" : configured
         let previous = prefix + previousName
