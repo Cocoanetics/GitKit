@@ -139,6 +139,73 @@ struct RepositoryShallowInspectionTests {
     }
 
     #if os(macOS) || os(Linux)
+    @Test("common-directory inspection enforces the caller policy and restores the outer policy",
+          arguments: [true, false])
+    func commonDirectoryIncludePolicy(allow: Bool) throws {
+        defer { fixtures.removeAll() }
+        let source = try makeSource()
+        let main = try Repository.open(at: source.dir)
+        let linkedURL = fixtures.url("linked")
+        try main.worktreeAdd(path: linkedURL, branch: "linked")
+        let common = try commonDirectory(of: main)
+        let included = fixtures.url("inspection-include")
+        try Data("[test]\npolicy = included\n".utf8).write(to: included)
+        let config = common.appendingPathComponent("config")
+        // This include applies only when opening the common directory, not
+        // when opening the linked worktree's own Git directory.
+        try (String(contentsOf: config, encoding: .utf8)
+            + "\n[includeIf \"gitdir:\(common.path)\"]\npath = \(included.path)\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+        try Data("\(source.shas[2])\n".utf8).write(to: common.appendingPathComponent("shallow"))
+
+        final class Recorder: @unchecked Sendable {
+            private let lock = NSLock()
+            private var calls = 0
+            func record() {
+                lock.lock(); defer { lock.unlock() }
+                calls += 1
+            }
+            var count: Int {
+                lock.lock(); defer { lock.unlock() }
+                return calls
+            }
+        }
+        let caller = Recorder(), outer = Recorder()
+        let policy = ConfigIncludePolicy {
+            guard $0.path == included.path else { return true }
+            caller.record()
+            return allow
+        }
+        let guarded = try Repository.open(at: linkedURL, includePolicy: policy)
+        #expect(caller.count == 0)
+        // An unrelated policy must not override this handle's
+        // policy. Keep it thread-local so other tests' policies are unaffected.
+        let restore = ConfigIncludePolicyBox(ConfigIncludePolicy {
+            guard $0.path == included.path else { return true }
+            outer.record()
+            return !allow
+        }).setForCurrentThread()
+        defer { restore() }
+
+        if allow {
+            #expect(try guarded.isShallow())
+        } else {
+            let error = #expect(throws: Libgit2Error.self) { try guarded.isShallow() }
+            #expect(error?.message.contains(included.path) == true)
+            #expect(error?.message.contains("not authorised") == true)
+        }
+        #expect(caller.count == 1)
+        #expect(outer.count == 0)
+        // Both successful and failed inspection must restore the outer policy.
+        if allow {
+            #expect(throws: Libgit2Error.self) { try Repository.open(at: source.dir) }
+        } else {
+            #expect(try Repository.open(at: source.dir).configGet("test.policy") == "included")
+        }
+        #expect(outer.count == 1)
+        #expect(caller.count == 1)
+    }
+
     @Test("native inspection failures preserve the libgit2 error")
     func inspectionFailureThrows() throws {
         defer { fixtures.removeAll() }

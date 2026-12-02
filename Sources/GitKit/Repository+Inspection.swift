@@ -97,6 +97,9 @@ extension Repository {
            String(cString: commonDir) != String(cString: gitDir) {
             // Bundled libgit2 inspects repo->gitdir/shallow. Open the common
             // directory natively so a linked worktree sees the shared boundary.
+            // Its config reads must use this handle's include policy too.
+            let restoreThreadPolicy = includePolicy.map { ConfigIncludePolicyBox($0).setForCurrentThread() }
+            defer { restoreThreadPolicy?() }
             var commonRepo: OpaquePointer?
             try check(git_repository_open_bare(&commonRepo, commonDir))
             defer { git_repository_free(commonRepo) }
