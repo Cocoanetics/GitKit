@@ -9,8 +9,13 @@ public struct LogEntry: Sendable {
     public let shortSHA: String
     /// Full SHA of the commit's tree object (what `%T` resolves to).
     public let treeSHA: String
-    /// Full SHAs of the parents in storage order — first parent first
-    /// (what `%P` resolves to). Empty for a root commit, 2+ for a merge.
+    /// Full SHAs of the effective parents exposed by libgit2, in order —
+    /// first parent first (what `%P` resolves to). Empty for a root commit,
+    /// 2+ for a merge. At a shallow boundary this can be empty even when
+    /// the stored commit has parents, so apparent parent closure does not
+    /// establish complete ancestry. Check ``Repository/isShallow()`` and
+    /// use ``Repository/unshallow(remote:refspec:credentials:progress:)``
+    /// when full history is required.
     public let parentSHAs: [String]
 
     /// Author name (what `%an` resolves to).
@@ -90,6 +95,12 @@ extension Repository {
     /// Walk commit history per `query` and return the visited commits
     /// in topological/date order (libgit2's `revwalk` default — newest
     /// first, matching `git log` defaults).
+    ///
+    /// The walk follows libgit2's effective ancestry and stops at shallow
+    /// boundaries. Even a result containing every reported parent does not
+    /// prove history is complete; check ``isShallow()`` before using it for
+    /// ancestry decisions, and fetch full history with
+    /// ``unshallow(remote:refspec:credentials:progress:)`` when needed.
     public func log(_ query: LogQuery = LogQuery()) throws -> [LogEntry] {
         var walker: OpaquePointer?
         try check(git_revwalk_new(&walker, repo))

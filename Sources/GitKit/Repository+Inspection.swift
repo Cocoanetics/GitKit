@@ -82,6 +82,29 @@ public struct Libgit2CommitDetails: Sendable {
 }
 
 extension Repository {
+    /// True when libgit2 reports shallow history. Linked worktrees inspect
+    /// the shared common Git directory, not their private Git directory.
+    /// Throws ``Libgit2Error`` if native inspection fails.
+    ///
+    /// A shallow-boundary commit can expose no effective parents through
+    /// ``LogEntry/parentSHAs`` even when its stored commit has parents.
+    /// Check this before relying on a log's apparent parent closure to
+    /// establish complete ancestry; use
+    /// ``unshallow(remote:refspec:credentials:progress:)`` to fetch full history.
+    public func isShallow() throws -> Bool {
+        if let commonDir = git_repository_commondir(repo),
+           let gitDir = git_repository_path(repo),
+           String(cString: commonDir) != String(cString: gitDir) {
+            // Bundled libgit2 inspects repo->gitdir/shallow. Open the common
+            // directory natively so a linked worktree sees the shared boundary.
+            var commonRepo: OpaquePointer?
+            try check(git_repository_open_bare(&commonRepo, commonDir))
+            defer { git_repository_free(commonRepo) }
+            return try check(git_repository_is_shallow(commonRepo)) != 0
+        }
+        return try check(git_repository_is_shallow(repo)) != 0
+    }
+
     /// Whether `path` (relative to the repo workdir) is currently
     /// matched by a `.gitignore` rule. Throws on libgit2 failure;
     /// `false` if the path doesn't exist or isn't ignored.

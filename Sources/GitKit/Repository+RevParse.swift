@@ -58,6 +58,8 @@ extension Repository {
 
     /// Path to the repo's `.git` directory (or the bare-repo root for
     /// bare repos). Equivalent of `git rev-parse --git-dir`.
+    /// For a linked worktree this is its private Git directory, not the
+    /// shared common directory. Use ``isShallow()`` to inspect shallow state.
     public func gitDir() throws -> String? {
         git_repository_path(repo).map { String(cString: $0) }
     }
