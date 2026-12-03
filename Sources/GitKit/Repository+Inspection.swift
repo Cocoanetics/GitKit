@@ -101,7 +101,12 @@ extension Repository {
             let restoreThreadPolicy = includePolicy.map { ConfigIncludePolicyBox($0).setForCurrentThread() }
             defer { restoreThreadPolicy?() }
             var commonRepo: OpaquePointer?
-            try check(git_repository_open_bare(&commonRepo, commonDir))
+            // open_ext frees the allocated repository if config loading fails;
+            // the bundled open_bare loses that allocation on a refused include.
+            let flags = UInt32(GIT_REPOSITORY_OPEN_BARE.rawValue
+                | GIT_REPOSITORY_OPEN_NO_SEARCH.rawValue
+                | GIT_REPOSITORY_OPEN_NO_DOTGIT.rawValue)
+            try check(git_repository_open_ext(&commonRepo, commonDir, flags, nil))
             defer { git_repository_free(commonRepo) }
             return try check(git_repository_is_shallow(commonRepo)) != 0
         }
