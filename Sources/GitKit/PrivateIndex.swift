@@ -81,8 +81,8 @@ public final class PrivateIndex {
 
     /// Records the working tree's current state of `paths` (repository-
     /// relative) without writing objects — `git update-index --add --remove
-    /// --info-only`: a missing file's entry is removed. Call ``write()`` to
-    /// keep it.
+    /// --info-only`: the entry of a missing file, or of one a directory
+    /// replaced, is removed. Call ``write()`` to keep it.
     public func record(_ paths: [String]) throws {
         let (seconds, nanoseconds) = Self.racyCutoff()
         for path in paths {

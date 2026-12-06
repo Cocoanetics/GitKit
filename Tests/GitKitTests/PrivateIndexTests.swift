@@ -237,5 +237,26 @@ struct PrivateIndexTests {
         #expect(try index.changes().isEmpty)
         #expect(index.count == 2)
     }
+
+    @Test("a file replaced by a directory is recorded as removed, and the directory's files as added")
+    func fileBecomesDirectory() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let index = try seeded(dir)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("a.txt"))
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("a.txt"), withIntermediateDirectories: false)
+        try write("nested\n", to: "a.txt/inner.txt", in: dir)
+
+        #expect(try index.refresh() == [
+            .init(path: "a.txt", kind: .deleted),
+            .init(path: "a.txt/inner.txt", kind: .untracked)
+        ])
+        #expect(try index.refresh().isEmpty)
+        #expect(try git(["ls-files"], in: dir, index: index.url) == "a.txt/inner.txt\nb.txt\n")
+
+        try index.record(["a.txt"])
+        #expect(try index.changes().isEmpty)
+    }
 }
 #endif

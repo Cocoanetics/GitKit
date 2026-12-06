@@ -37,10 +37,14 @@ int gitkit_index_record_workdir_path(
 
 	/* Stat before hashing: a write in between leaves a newer stamp than
 	 * the one recorded, so the next diff hashes the file again. */
-	if (p_lstat(full_path.ptr, &st) < 0) {
+	if ((error = p_lstat(full_path.ptr, &st)) < 0 && errno != ENOENT && errno != ENOTDIR) {
 		git_str_dispose(&full_path);
-		if (errno != ENOENT && errno != ENOTDIR)
-			return git_fs_path_set_error(errno, path, "stat");
+		return git_fs_path_set_error(errno, path, "stat");
+	}
+	/* Gone, or replaced by a directory (whose files are recorded by their
+	 * own paths): remove the entry, as update-index --remove does. */
+	if (error < 0 || S_ISDIR(st.st_mode)) {
+		git_str_dispose(&full_path);
 		git_error_clear();
 		if ((error = git_index_remove(index, path, 0)) == GIT_ENOTFOUND) {
 			git_error_clear();
