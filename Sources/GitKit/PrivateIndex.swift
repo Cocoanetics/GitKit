@@ -78,7 +78,7 @@ public final class PrivateIndex {
     /// `GIT_INDEX_FILE=… git diff-files` plus untracked files, skipping
     /// ignored ones. Reads only; records nothing.
     public func changes(paths: [String] = []) throws -> [Change] {
-        try scan(paths: paths).changes
+        try Self.retryingWhileFilesChange { try scan(paths: paths) }.changes
     }
 
     /// Records the working tree's current state of `paths` (repository-
@@ -88,9 +88,11 @@ public final class PrivateIndex {
     public func record(_ paths: [String]) throws {
         let (seconds, nanoseconds) = Self.racyCutoff()
         for path in paths {
-            try check(path.withCString {
-                gitkit_index_record_workdir_path(index, repository.repo, $0, seconds, nanoseconds)
-            })
+            try Self.retryingWhileFilesChange {
+                try check(path.withCString {
+                    gitkit_index_record_workdir_path(index, repository.repo, $0, seconds, nanoseconds)
+                })
+            }
         }
     }
 
@@ -107,7 +109,7 @@ public final class PrivateIndex {
     /// again silently, so they are not hashed on every call.
     @discardableResult
     public func refresh(paths: [String] = []) throws -> [Change] {
-        let scan = try scan(paths: paths)
+        let scan = try Self.retryingWhileFilesChange { try scan(paths: paths) }
         // Unchanged since the last write: keep the file and its stamp.
         guard !scan.changes.isEmpty || !scan.restamp.isEmpty || !FileManager.default.fileExists(atPath: url.path)
         else { return [] }
@@ -160,6 +162,42 @@ public final class PrivateIndex {
                 }
             }
             return (changes, restamp)
+        }
+    }
+
+    /// How often an operation runs again when a file changed under it.
+    static let fileChangeRetries = 5
+
+    /// Runs `body` again, after a short pause, while it fails because a
+    /// file changed between its stat and its read: one that shrank (libgit2
+    /// read fewer bytes than the stat promised) or vanished. Such a file is
+    /// being written by someone else — the agent, an editor, a checkout —
+    /// and the next attempt sees it settled or reports it as changed.
+    @discardableResult
+    static func retryingWhileFilesChange<T>(_ body: () throws -> T) throws -> T {
+        var attempt = 0
+        while true {
+            do {
+                return try body()
+            } catch let error as Libgit2Error where attempt < fileChangeRetries && isFileChange(error) {
+                attempt += 1
+                Thread.sleep(forTimeInterval: 0.01 * Double(attempt))
+            }
+        }
+    }
+
+    /// The errors libgit2's hashing reports for a file that changed under
+    /// it (odb.c `git_odb__hashfd`, futils.c `git_futils_readbuffer_fd`,
+    /// and an open that no longer finds the file).
+    static func isFileChange(_ error: Libgit2Error) -> Bool {
+        switch error.klass {
+        case Int32(GIT_ERROR_OS.rawValue):
+            return error.message.hasPrefix("error reading file for hashing")
+                || error.code == GIT_ENOTFOUND.rawValue
+        case Int32(GIT_ERROR_FILESYSTEM.rawValue):
+            return error.message.hasPrefix("could not read (expected")
+        default:
+            return false
         }
     }
 

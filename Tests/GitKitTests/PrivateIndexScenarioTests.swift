@@ -142,6 +142,40 @@ extension PrivateIndexTests {
         try expectMatchesGit(index, in: dir)
     }
 
+    @Test("a file that shrinks or vanishes while it is hashed is retried; other errors are not")
+    func fileChangeRetries() throws {
+        let shrank = Libgit2Error(code: -1, klass: Int32(GIT_ERROR_OS.rawValue),
+                                  message: "error reading file for hashing")
+        let shrankFiltered = Libgit2Error(code: -1, klass: Int32(GIT_ERROR_FILESYSTEM.rawValue),
+                                          message: "could not read (expected 12 bytes, read 0)")
+        let vanished = Libgit2Error(code: GIT_ENOTFOUND.rawValue, klass: Int32(GIT_ERROR_OS.rawValue),
+                                    message: "could not find 'a.txt' to open")
+        let other = Libgit2Error(code: -1, klass: Int32(GIT_ERROR_INDEX.rawValue), message: "corrupt index")
+
+        for error in [shrank, shrankFiltered, vanished] {
+            var calls = 0
+            let result = try PrivateIndex.retryingWhileFilesChange {
+                calls += 1
+                if calls < 3 { throw error }
+                return "settled"
+            }
+            #expect(result == "settled")
+            #expect(calls == 3)
+        }
+
+        var calls = 0
+        #expect(throws: Libgit2Error.self) {
+            try PrivateIndex.retryingWhileFilesChange { () throws -> Void in calls += 1; throw other }
+        }
+        #expect(calls == 1)
+
+        calls = 0
+        #expect(throws: Libgit2Error.self) {
+            try PrivateIndex.retryingWhileFilesChange { () throws -> Void in calls += 1; throw shrank }
+        }
+        #expect(calls == PrivateIndex.fileChangeRetries + 1)
+    }
+
     @Test("CRLF checkouts (eol=crlf, text=auto with autocrlf) are unchanged and recorded with git's ids",
           arguments: [("*.txt text eol=crlf\n", "false"), ("* text=auto\n", "true")])
     func lineEndings(attributes: String, autocrlf: String) throws {
