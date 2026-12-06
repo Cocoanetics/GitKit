@@ -120,8 +120,9 @@ extension PrivateIndexTests {
                         try Data("file \(number)\n".utf8).write(to: dir.appendingPathComponent("n\(number).txt"))
                         try Data("alpha \(number)\n".utf8).write(to: dir.appendingPathComponent("a.txt"))
                         try repository.add(paths: ["n\(number).txt", "a.txt"])
-                        _ = try repository.commitDetailed(message: "commit \(number)", author: Signature(name: "T", email: "t@e.com"),
-                                                          allowEmpty: false, sign: .noSign)
+                        _ = try repository.commitDetailed(
+                            message: "commit \(number)", author: Signature(name: "T", email: "t@e.com"),
+                            allowEmpty: false, sign: .noSign)
                         let status = try repository.status()
                         if !status.isClean { problems.add("status after commit \(number): \(status.entries)") }
                     }
@@ -251,7 +252,8 @@ extension PrivateIndexTests {
     func hashObjectEquality() throws {
         defer { fixtures.removeAll() }
         let dir = try makeRepo()
-        try FileManager.default.createDirectory(at: dir.appendingPathComponent("deep/er"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("deep/er"), withIntermediateDirectories: true)
         try write("nested\n", to: "deep/er/file.txt", in: dir)
         try write("#!/bin/sh\necho hi\n", to: "run.sh", in: dir)
         try FileManager.default.setAttributes([.posixPermissions: 0o755],
