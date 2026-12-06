@@ -119,6 +119,10 @@ OctopusPathMerge.submoduleDirectoryKept(path:)
 OctopusPathMerge.symlink(path:)
 OperationConfiguration.Level.entries(_:_:name:)
 OperationConfiguration.Level.file(_:_:)
+PrivateIndexChange.Kind.deleted
+PrivateIndexChange.Kind.modified
+PrivateIndexChange.Kind.typeChange
+PrivateIndexChange.Kind.untracked
 PushLease.expecting(_:)
 PushLease.tracking
 PushLeases.Expectation.absent
