@@ -13,7 +13,9 @@ import CGitKit
 /// commit changes nothing here and a checkout reports the files it rewrote.
 ///
 /// Like ``Repository``, not thread-safe: confine an instance (and the
-/// repository it reads) to one task at a time.
+/// repository it reads) to one task at a time. To refresh while another
+/// task uses the checkout, give the private index a handle of its own
+/// (`Repository.open(at:)`); see docs/private-index.md.
 public final class PrivateIndex {
 
     /// One path whose working-tree state differs from the recorded one.
