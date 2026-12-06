@@ -161,7 +161,7 @@ struct RepositoryAmendTests {
         for message in ["  spaced   out\t subject\nmore\n", "\nafter a blank line\n"] {
             try AmendFixture.expectSameRepos(
                 setup: AmendFixture.twoCommits, gitArgs: ["--cleanup=verbatim", "-m", message]) { repo, env in
-                    try repo.amendDetailed(message: message, cleanup: .verbatim, env: env)
+                    _ = try repo.amendDetailed(message: message, cleanup: .verbatim, env: env)
                 }
         }
     }
@@ -191,7 +191,7 @@ struct RepositoryAmendTests {
                 try AmendFixture.git(["config", "--unset", "i18n.commitEncoding"], in: dir)
                 try AmendFixture.git(["config", "i18n.logOutputEncoding", "CP1252"], in: dir)
             },
-            gitArgs: ["--no-edit"], amend: { repo, env in try repo.amendDetailed(env: env) })
+            gitArgs: ["--no-edit"], amend: { repo, env in _ = try repo.amendDetailed(env: env) })
     }
 
     @Test("--no-edit converts any charset iconv knows, as git does")
@@ -204,7 +204,7 @@ struct RepositoryAmendTests {
                 try latin9(dir)
                 try AmendFixture.git(["config", "--unset", "i18n.commitEncoding"], in: dir)
             },
-            gitArgs: ["--no-edit"], amend: { repo, env in try repo.amendDetailed(env: env) })
+            gitArgs: ["--no-edit"], amend: { repo, env in _ = try repo.amendDetailed(env: env) })
     }
 
     @Test("a non-UTF-8 subject is logged in the reflog with its bytes unconverted")
@@ -212,7 +212,7 @@ struct RepositoryAmendTests {
         defer { fixtures.removeAll() }
         try AmendFixture.expectSameRepos(
             setup: Self.encodedMessage(Array("caf".utf8) + [0xE9, 0x20, 0x20, 0x78, 0x0A], encoding: "ISO-8859-1"),
-            gitArgs: ["--no-edit"], amend: { repo, env in try repo.amendDetailed(env: env) })
+            gitArgs: ["--no-edit"], amend: { repo, env in _ = try repo.amendDetailed(env: env) })
     }
 
     @Test("with core.logAllRefUpdates=false the amend succeeds and writes no reflog")
@@ -232,7 +232,7 @@ struct RepositoryAmendTests {
                     #expect(!FileManager.default.fileExists(atPath: dir.path + "/.git/logs"))
                 }
             },
-            amend: { repo, env in try repo.amendDetailed(message: "no log\n", env: env) })
+            amend: { repo, env in _ = try repo.amendDetailed(message: "no log\n", env: env) })
     }
 
     @Test("an amend concluding a revert clears its state, sequencer included")
@@ -295,7 +295,7 @@ struct RepositoryAmendTests {
         #expect(try AmendFixture.git(["rev-parse", "HEAD"], in: dir) == head)
 
         try FileManager.default.removeItem(atPath: lock)
-        try Repository.open(at: dir).amendDetailed(message: "x\n")
+        _ = try Repository.open(at: dir).amendDetailed(message: "x\n")
         #expect(!FileManager.default.fileExists(atPath: lock))
     }
 
@@ -309,7 +309,7 @@ struct RepositoryAmendTests {
                 if let mode { try AmendFixture.git(["config", "commit.cleanup", mode], in: dir) }
             }
             try AmendFixture.expectSameRepos(setup: configure, gitArgs: ["-m", raw]) { repo, env in
-                try repo.amendDetailed(message: raw, env: env)
+                _ = try repo.amendDetailed(message: raw, env: env)
             }
             // The kept message is cleaned up too.
             try AmendFixture.expectSameRepos(
@@ -317,7 +317,7 @@ struct RepositoryAmendTests {
                     try configure(dir)
                     try AmendFixture.git(["commit", "-q", "--amend", "--cleanup=verbatim", "-m", raw], in: dir)
                 },
-                gitArgs: ["--no-edit"], amend: { repo, env in try repo.amendDetailed(env: env) })
+                gitArgs: ["--no-edit"], amend: { repo, env in _ = try repo.amendDetailed(env: env) })
         }
         // An explicit mode wins over commit.cleanup, as --cleanup does.
         try AmendFixture.expectSameRepos(
@@ -326,7 +326,7 @@ struct RepositoryAmendTests {
                 try AmendFixture.git(["config", "commit.cleanup", "verbatim"], in: dir)
             },
             gitArgs: ["--cleanup=strip", "-m", raw], amend: { repo, env in
-                try repo.amendDetailed(message: raw, cleanup: .strip, env: env)
+                _ = try repo.amendDetailed(message: raw, cleanup: .strip, env: env)
             })
         // core.commentChar names the comment lines strip removes.
         try AmendFixture.expectSameRepos(
@@ -335,7 +335,7 @@ struct RepositoryAmendTests {
                 try AmendFixture.git(["config", "core.commentChar", ";"], in: dir)
             },
             gitArgs: ["--cleanup=strip", "-m", "kept\n# also kept\n; dropped\n"], amend: { repo, env in
-                try repo.amendDetailed(message: "kept\n# also kept\n; dropped\n", cleanup: .strip, env: env)
+                _ = try repo.amendDetailed(message: "kept\n# also kept\n; dropped\n", cleanup: .strip, env: env)
             })
     }
 
@@ -353,7 +353,7 @@ struct RepositoryAmendTests {
         }
         try AmendFixture.expectSameRepos(
             setup: AmendFixture.twoCommits, gitArgs: ["--allow-empty-message", "-m", "  \n"]) { repo, env in
-                try repo.amendDetailed(message: "  \n", allowEmptyMessage: true, env: env)
+                _ = try repo.amendDetailed(message: "  \n", allowEmptyMessage: true, env: env)
             }
         // Verbatim, only a message of no bytes is empty: git refuses "" but
         // keeps " ".
@@ -365,7 +365,7 @@ struct RepositoryAmendTests {
         }
         try AmendFixture.expectSameRepos(
             setup: AmendFixture.twoCommits, gitArgs: ["--cleanup=verbatim", "-m", " "]) { repo, env in
-                try repo.amendDetailed(message: " \n", cleanup: .verbatim, env: env)
+                _ = try repo.amendDetailed(message: " \n", cleanup: .verbatim, env: env)
             }
     }
 
@@ -393,7 +393,7 @@ struct RepositoryAmendTests {
                 try AmendFixture.git(["reflog", "expire", "--expire=all", "--all"], in: dir)
             },
             gitArgs: ["-m", "after expiry"], amend: { repo, env in
-                try repo.amendDetailed(message: "after expiry\n", env: env)
+                _ = try repo.amendDetailed(message: "after expiry\n", env: env)
             })
     }
 
@@ -504,7 +504,7 @@ extension RepositoryAmendTests {
                     ["commit", "-q", "--amend", "--cleanup=verbatim", "-m", "\n  \n\t\nsubject  \n\n\nbody\n"], in: dir)
             },
             gitArgs: ["--no-edit", "--cleanup=verbatim"], amend: { repo, env in
-                try repo.amendDetailed(cleanup: .verbatim, env: env)
+                _ = try repo.amendDetailed(cleanup: .verbatim, env: env)
             })
     }
 
@@ -527,7 +527,7 @@ extension RepositoryAmendTests {
         let wtKit = viaKit.appendingPathComponent("wt")
         let amended = try AmendFixture.run(["commit", "-q", "--amend", "-m", "in worktree"], in: wtGit, env: env)
         #expect(amended.status == 0, "git failed: \(amended.err)")
-        try Repository.open(at: wtKit).amendDetailed(message: "in worktree\n", env: env)
+        _ = try Repository.open(at: wtKit).amendDetailed(message: "in worktree\n", env: env)
         #expect(try AmendFixture.git(["rev-parse", "HEAD"], in: wtKit)
             == AmendFixture.git(["rev-parse", "HEAD"], in: wtGit))
         for log in [".git/worktrees/wt/logs/HEAD", ".git/logs/refs/heads/side"] {
@@ -548,7 +548,7 @@ extension RepositoryAmendTests {
                 try AmendFixture.git(["reflog", "delete", "refs/heads/main@{0}"], in: dir)
             },
             gitArgs: ["-m", "after delete"], amend: { repo, env in
-                try repo.amendDetailed(message: "after delete\n", env: env)
+                _ = try repo.amendDetailed(message: "after delete\n", env: env)
             })
     }
 
@@ -558,7 +558,7 @@ extension RepositoryAmendTests {
         for message in ["x", "x\n\ny  "] {
             try AmendFixture.expectSameRepos(
                 setup: AmendFixture.twoCommits, gitArgs: ["--cleanup=verbatim", "-m", message]) { repo, env in
-                    try repo.amendDetailed(message: message, cleanup: .verbatim, env: env)
+                    _ = try repo.amendDetailed(message: message, cleanup: .verbatim, env: env)
                 }
         }
     }
@@ -673,7 +673,7 @@ extension RepositoryAmendTests {
             },
             gitArgs: ["--cleanup=strip", "-m", "x\n#1\n;2\n@3\n!4\n$5\n%6\n^7\n&8\n|9\n"],
             amend: { repo, env in
-                try repo.amendDetailed(
+                _ = try repo.amendDetailed(
                     message: "x\n#1\n;2\n@3\n!4\n$5\n%6\n^7\n&8\n|9\n", cleanup: .strip, env: env)
             })
     }

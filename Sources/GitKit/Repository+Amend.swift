@@ -514,7 +514,7 @@ extension Repository {
         var expected = old
         var target = new
         var moved: OpaquePointer?
-        try Self.withCString(reflog) { message in
+        _ = try Self.withCString(reflog) { message in
             try check(git_reference_create_matching(&moved, repo, name, &target, 1, &expected, message))
         }
         git_reference_free(moved)

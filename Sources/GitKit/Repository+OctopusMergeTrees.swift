@@ -54,7 +54,7 @@ extension Repository {
             return withUnsafePointer(to: &oid) { pointer in
                 var text = [CChar](repeating: 0, count: 41)
                 git_oid_tostr(&text, 41, pointer)
-                return String(cString: text)
+                return text.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
             }
         }
         static func == (lhs: Entry, rhs: Entry) -> Bool {
