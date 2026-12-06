@@ -110,6 +110,24 @@ GIT_EXTERN(int) gitkit_index_update_entry_flags(
 	uint16_t extended_clear);
 
 /*
+ * GitKit addition, implemented in Sources/Clibgit2Patches/index_info_only.c:
+ * `git update-index --add --remove --info-only <path>` on any index, also a
+ * standalone one. Stats `path` (relative to the work tree) first, then hashes
+ * it as the index-to-workdir diff does (filters, symbolic link targets)
+ * without writing an object, and stores id and stat data. A stamp (mtime or
+ * ctime) at or after the racy cut-off is stored with file size 0, so the next
+ * diff compares content. Returns 1 when recorded, 0 when the file is gone (its
+ * entry, if any, is removed) and GIT_EINVALID for a directory or other
+ * non-file.
+ */
+GIT_EXTERN(int) gitkit_index_record_workdir_path(
+	git_index *index,
+	git_repository *repo,
+	const char *path,
+	int64_t racy_seconds,
+	uint32_t racy_nanoseconds);
+
+/*
  * GitKit addition, implemented in Sources/Clibgit2Patches/index_lock.c:
  * take `index.lock` for an operation that reads the index without writing it
  * (`git commit` holds it until HEAD has moved). Returns GIT_ELOCKED when

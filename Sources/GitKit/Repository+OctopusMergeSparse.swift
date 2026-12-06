@@ -85,7 +85,7 @@ extension Repository {
 
     /// A boolean setting, `fallback` where it's unset; a value that isn't
     /// a boolean throws, as git dies on it.
-    private func configBool(_ name: String, default fallback: Bool) throws -> Bool {
+    func configBool(_ name: String, default fallback: Bool) throws -> Bool {
         var config: OpaquePointer?
         try check(git_repository_config_snapshot(&config, repo))
         defer { git_config_free(config) }

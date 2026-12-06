@@ -261,6 +261,11 @@ Operations are synchronous, `throws` (typed ``Libgit2Error``), and return
   assume-unchanged bits and the `ls-files -v` tag), `isTracked`,
   `setSkipWorktree` / `setAssumeUnchanged` (git update-index; a held
   `index.lock` throws ``Libgit2Error/isLocked`` and leaves the index as it was).
+  `PrivateIndex` is a standalone index file (`GIT_INDEX_FILE=…`) that never
+  touches the repository's own index or object database: `readTree`
+  (`git read-tree`), `changes` (`git diff-files` plus untracked files),
+  `record` (`git update-index --add --remove --info-only`) and `refresh`,
+  which reports and records what changed since the previous refresh.
 - **History** — `log` (rich `LogQuery`/`LogEntry` incl. `format(_:)`
   placeholders), `blame`, `describe`, `reflog`, `grep`.
 - **Branches & refs** — `localBranches`, `remoteBranches(remote:)` (remote-qualified
