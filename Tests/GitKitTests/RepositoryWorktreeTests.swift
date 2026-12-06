@@ -207,6 +207,62 @@ struct RepositoryWorktreeTests {
         try repo.worktreeRemove(name: secondInfo.name)
     }
 
+    @Test("add creates missing leading directories, like git worktree add")
+    func addCreatesLeadingDirectories() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let parent = fixtures.url("WorktreeLeading-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let worktree = parent.appendingPathComponent("x/y/slot")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let repo = try Repository.open(at: dir)
+        try repo.worktreeAdd(path: worktree, branch: "leading")
+
+        #expect(FileManager.default.fileExists(atPath: parent.appendingPathComponent("x/y").path))
+        #expect(try Repository.open(at: worktree).currentBranch() == "leading")
+        #expect(FileManager.default.fileExists(atPath: worktree.appendingPathComponent("a.txt").path))
+
+        let info = try #require(repo.linkedWorktreeList().first)
+        try repo.worktreeRemove(name: info.name)
+    }
+
+    @Test("a failed add removes the leading directories it created, keeps those that existed")
+    func failedAddRemovesCreatedLeadingDirectories() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let parent = fixtures.url("WorktreeLeading-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let repo = try Repository.open(at: dir)
+
+        struct PreparationFailed: Error {}
+        #expect(throws: PreparationFailed.self) {
+            try repo.worktreeAdd(
+                path: parent.appendingPathComponent("x/y/slot"), branch: "prepared",
+                preparation: RepositoryPreparation { _ in throw PreparationFailed() })
+        }
+        #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("x").path))
+        #expect(FileManager.default.fileExists(atPath: parent.path))
+
+        // A `..` in the path doesn't make `x/y` beside the `x` it rolls back.
+        #expect(throws: PreparationFailed.self) {
+            try repo.worktreeAdd(
+                path: URL(fileURLWithPath: parent.path + "/x/y/../slot"), branch: "dotted",
+                preparation: RepositoryPreparation { _ in throw PreparationFailed() })
+        }
+        #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("x").path))
+
+        // libgit2's own add failing: `main` is checked out in the primary.
+        #expect(throws: Libgit2Error.self) {
+            try repo.worktreeAdd(path: parent.appendingPathComponent("x/y/slot"), branch: "main")
+        }
+        #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("x").path))
+        #expect(try repo.linkedWorktreeList().isEmpty)
+    }
+
     @Test("add creates missing branch at an explicit start point")
     func addCreatesBranchAtStartPoint() throws {
         defer { fixtures.removeAll() }
