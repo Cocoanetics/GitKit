@@ -41,7 +41,9 @@ extension Repository {
     /// If `branch` already exists, that branch is used as-is and `startPoint`
     /// is ignored. The worktree name follows real git's default: the target
     /// directory's last path component, with a numeric suffix added when
-    /// that administrative name is taken.
+    /// that administrative name is taken. Missing leading directories of
+    /// `path` are created first, as `git worktree add` does; when the add
+    /// fails, those this call created are removed again while empty.
     public func worktreeAdd(
         path: URL,
         branch: String,
@@ -54,7 +56,8 @@ extension Repository {
 
     /// Add a linked worktree at `path`, checking out `branch`, and let
     /// `preparation` prepare the worktree's own repository before its first
-    /// checkout. Branch and name selection are those of
+    /// checkout. Branch and name selection, and the leading directories
+    /// created for `path`, are those of
     /// ``worktreeAdd(path:branch:startPoint:force:)``.
     ///
     /// libgit2 creates the worktree's private git directory, its `.git` file
@@ -68,8 +71,9 @@ extension Repository {
     /// - Returns: The linked worktree's repository `preparation` was given.
     /// - Throws: What `preparation` or the checkout threw, as is, after
     ///   pruning the worktree (its git directory and working directory, both
-    ///   created by this call) and deleting `branch` if this call created it
-    ///   and it still points there. When libgit2's own add fails after
+    ///   created by this call) and the leading directories this call created
+    ///   for `path` while they are empty, and deleting `branch` if this call
+    ///   created it and it still points there. When libgit2's own add fails after
     ///   making the worktree — its open of the new worktree refusing an
     ///   include, say — the worktree is removed only while both directories
     ///   hold exactly the files the add wrote, unchanged; otherwise it is
@@ -155,7 +159,8 @@ extension Repository {
         let created = CreatedWorktreePaths(
             adminDir: Self.exists(adminDir) ? nil : adminDir,
             gitDir: Self.exists(gitDir) ? nil : gitDir,
-            workdir: Self.exists(path) ? nil : path)
+            workdir: Self.exists(path) ? nil : path,
+            leadingDirs: Self.missingAncestors(of: path))
 
         var worktree: OpaquePointer?
         var made = Int32(GITKIT_WORKTREE_ADD_NOT_MADE)
@@ -166,6 +171,12 @@ extension Repository {
             let restoreThreadPolicy = includePolicy.map(ConfigIncludePolicyBox.init)?
                 .setForCurrentThread()
             defer { restoreThreadPolicy?() }
+            // libgit2 makes only the worktree directory itself; git creates
+            // its leading directories first (`safe_create_leading_directories`).
+            if !created.leadingDirs.isEmpty {
+                try FileManager.default.createDirectory(
+                    at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            }
             try name.withCString { nameC in
                 try path.path.withCString { pathC in
                     _ = try check(gitkit_worktree_add(
@@ -179,7 +190,9 @@ extension Repository {
             if made == GITKIT_WORKTREE_ADD_NOT_MADE {
                 created.remove()
             } else {
-                CreatedWorktreePaths(adminDir: created.adminDir, gitDir: nil, workdir: nil).remove()
+                CreatedWorktreePaths(
+                    adminDir: created.adminDir, gitDir: nil, workdir: nil,
+                    leadingDirs: created.leadingDirs).remove()
             }
             // A worktree kept still has the branch checked out.
             if let createdBranch, made != GITKIT_WORKTREE_ADD_KEPT {
@@ -414,6 +427,19 @@ extension Repository {
         FileManager.default.fileExists(atPath: url.path)
     }
 
+    /// The ancestors of `path` that don't exist yet, deepest first.
+    private static func missingAncestors(of path: URL) -> [URL] {
+        var missing: [URL] = []
+        var dir = path.standardizedFileURL
+        while true {
+            let parent = dir.deletingLastPathComponent()
+            guard parent.path != dir.path, !exists(parent) else { break }
+            missing.append(parent)
+            dir = parent
+        }
+        return missing
+    }
+
     private func linkedWorktreeNames() throws -> [String] {
         var names = git_strarray()
         try check(git_worktree_list(&names, repo))
@@ -599,10 +625,14 @@ struct CreatedWorktreePaths {
     let adminDir: URL?
     let gitDir: URL?
     let workdir: URL?
+    /// The working directory's leading directories made for the add,
+    /// deepest first.
+    var leadingDirs: [URL] = []
 
     func remove() {
-        // Children first: the administrative directory holds the git one.
-        for dir in [gitDir, workdir, adminDir].compactMap({ $0 }) {
+        // Children first: the administrative directory holds the git one,
+        // the leading directories the working one.
+        for dir in [gitDir, workdir, adminDir].compactMap({ $0 }) + leadingDirs {
             _ = Self.removeIfEmpty(dir)
         }
     }
