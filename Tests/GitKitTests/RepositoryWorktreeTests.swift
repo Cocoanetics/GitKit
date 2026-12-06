@@ -247,6 +247,14 @@ struct RepositoryWorktreeTests {
         #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("x").path))
         #expect(FileManager.default.fileExists(atPath: parent.path))
 
+        // A `..` in the path doesn't make `x/y` beside the `x` it rolls back.
+        #expect(throws: PreparationFailed.self) {
+            try repo.worktreeAdd(
+                path: URL(fileURLWithPath: parent.path + "/x/y/../slot"), branch: "dotted",
+                preparation: RepositoryPreparation { _ in throw PreparationFailed() })
+        }
+        #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("x").path))
+
         // libgit2's own add failing: `main` is checked out in the primary.
         #expect(throws: Libgit2Error.self) {
             try repo.worktreeAdd(path: parent.appendingPathComponent("x/y/slot"), branch: "main")

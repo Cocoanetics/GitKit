@@ -43,7 +43,8 @@ extension Repository {
     /// directory's last path component, with a numeric suffix added when
     /// that administrative name is taken. Missing leading directories of
     /// `path` are created first, as `git worktree add` does; when the add
-    /// fails, those this call created are removed again while empty.
+    /// fails, those this call created are removed again while empty. `.`
+    /// and `..` components of `path` are resolved lexically first.
     public func worktreeAdd(
         path: URL,
         branch: String,
@@ -106,6 +107,10 @@ extension Repository {
         force: Bool,
         preparing preparation: RepositoryPreparation?
     ) throws -> Repository? {
+        // `.` and `..` resolved up front: libgit2's mkdir of `x/y/../slot`
+        // fails while `y` is missing, and the leading directories made and
+        // rolled back are those of this one path.
+        let path = path.standardizedFileURL
         let preferredName = path.lastPathComponent
         guard !preferredName.isEmpty, preferredName != "/" else {
             throw Libgit2Error(code: -1, klass: 0,
@@ -173,9 +178,10 @@ extension Repository {
             defer { restoreThreadPolicy?() }
             // libgit2 makes only the worktree directory itself; git creates
             // its leading directories first (`safe_create_leading_directories`).
-            if !created.leadingDirs.isEmpty {
-                try FileManager.default.createDirectory(
-                    at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // From the same standardized URLs the list holds, so that what
+            // is made is exactly what a rollback removes.
+            if let deepest = created.leadingDirs.first {
+                try FileManager.default.createDirectory(at: deepest, withIntermediateDirectories: true)
             }
             try name.withCString { nameC in
                 try path.path.withCString { pathC in
@@ -431,9 +437,12 @@ extension Repository {
     private static func missingAncestors(of path: URL) -> [URL] {
         var missing: [URL] = []
         var dir = path.standardizedFileURL
-        while true {
-            let parent = dir.deletingLastPathComponent()
-            guard parent.path != dir.path, !exists(parent) else { break }
+        // At a root, `deletingLastPathComponent()` appends `..` rather than
+        // stopping: walk only while the parent is a strictly shorter path.
+        while dir.pathComponents.count > 1 {
+            let parent = dir.deletingLastPathComponent().standardizedFileURL
+            guard parent.pathComponents.count < dir.pathComponents.count,
+                  !exists(parent) else { break }
             missing.append(parent)
             dir = parent
         }
