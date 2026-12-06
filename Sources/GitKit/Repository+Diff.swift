@@ -108,7 +108,8 @@ extension Repository {
         defer { git_tree_free(newTree) }
 
         return try withDiffOptions(paths: paths) { opts in
-            opts.flags |= GIT_DIFF_INCLUDE_TYPECHANGE.rawValue
+            // C enums import as Int32 on Windows, UInt32 elsewhere.
+            opts.flags |= UInt32(GIT_DIFF_INCLUDE_TYPECHANGE.rawValue)
             var diff: OpaquePointer?
             try check(git_diff_tree_to_tree(&diff, repo, oldTree, newTree, &opts))
             defer { git_diff_free(diff) }
