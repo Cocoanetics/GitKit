@@ -265,7 +265,8 @@ Operations are synchronous, `throws` (typed ``Libgit2Error``), and return
   touches the repository's own index or object database: `readTree`
   (`git read-tree`), `changes` (`git diff-files` plus untracked files),
   `record` (`git update-index --add --remove --info-only`) and `refresh`,
-  which reports and records what changed since the previous refresh.
+  which reports and records what changed since the previous refresh
+  (guarantees, racy timestamps and threading: `docs/private-index.md`).
 - **History** — `log` (rich `LogQuery`/`LogEntry` incl. `format(_:)`
   placeholders), `blame`, `describe`, `reflog`, `grep`.
 - **Branches & refs** — `localBranches`, `remoteBranches(remote:)` (remote-qualified

@@ -9,11 +9,11 @@ import Testing
 @Suite("Private index")
 struct PrivateIndexTests {
 
-    private let fixtures = TemporaryRepositories()
+    let fixtures = TemporaryRepositories()
 
     /// A repository with `a.txt` and `b.txt` committed on `main`, and a
     /// `side` branch that changes `a.txt`, deletes `b.txt` and adds `c.txt`.
-    private func makeRepo() throws -> URL {
+    func makeRepo() throws -> URL {
         let dir = try fixtures.directory("PrivateIndexTests-\(UUID().uuidString)")
         try git(["init", "-b", "main"], in: dir)
         try git(["config", "user.email", "t@e.com"], in: dir)
@@ -32,12 +32,12 @@ struct PrivateIndexTests {
         return dir
     }
 
-    private func write(_ text: String, to path: String, in dir: URL) throws {
+    func write(_ text: String, to path: String, in dir: URL) throws {
         try Data(text.utf8).write(to: dir.appendingPathComponent(path))
     }
 
     @discardableResult
-    private func git(_ args: [String], in dir: URL, index: URL? = nil) throws -> String {
+    func git(_ args: [String], in dir: URL, index: URL? = nil) throws -> String {
         let process = Process()
         if let index {
             process.environment = ProcessInfo.processInfo.environment.merging(["GIT_INDEX_FILE": index.path]) { $1 }
@@ -58,14 +58,14 @@ struct PrivateIndexTests {
         return output
     }
 
-    private struct Failure: Error, CustomStringConvertible {
+    struct Failure: Error, CustomStringConvertible {
         let description: String
         init(_ description: String) { self.description = description }
     }
 
     /// A private index seeded from HEAD and refreshed once, so it holds the
     /// working tree as it is now.
-    private func seeded(_ dir: URL) throws -> PrivateIndex {
+    func seeded(_ dir: URL) throws -> PrivateIndex {
         let index = try PrivateIndex(at: fixtures.url("private-\(UUID().uuidString)/index"),
                                      repository: try Repository.open(at: dir))
         try index.readTree()
