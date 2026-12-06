@@ -165,13 +165,13 @@ extension PrivateIndexTests {
 
         var calls = 0
         #expect(throws: Libgit2Error.self) {
-            try PrivateIndex.retryingWhileFilesChange { () throws -> Void in calls += 1; throw other }
+            try PrivateIndex.retryingWhileFilesChange { calls += 1; throw other }
         }
         #expect(calls == 1)
 
         calls = 0
         #expect(throws: Libgit2Error.self) {
-            try PrivateIndex.retryingWhileFilesChange { () throws -> Void in calls += 1; throw shrank }
+            try PrivateIndex.retryingWhileFilesChange { calls += 1; throw shrank }
         }
         #expect(calls == PrivateIndex.fileChangeRetries + 1)
     }
