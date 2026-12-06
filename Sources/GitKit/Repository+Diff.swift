@@ -35,7 +35,142 @@ public enum DiffTarget: Sendable {
     case emptyVsCommit(String)
 }
 
+/// One path that differs between two trees, as returned by
+/// ``Repository/treeChanges(from:to:paths:)``. Mirrors a line of
+/// `git diff-tree -r --raw --no-renames`.
+///
+/// A `nil` OID or mode means the path is absent on that side: an
+/// addition has no old side, a deletion has no new side. Submodule
+/// (gitlink, mode `0o160000`) entries carry the recorded commit OIDs.
+public struct TreeChange: Sendable, Equatable {
+
+    /// How the path changed between the two trees.
+    public enum Status: Sendable, Equatable {
+        /// The path exists only in the new tree (`A`).
+        case added
+        /// The path exists only in the old tree (`D`).
+        case deleted
+        /// Content or mode changed, object type unchanged (`M`).
+        case modified
+        /// The object type changed, e.g. file ↔ symlink (`T`).
+        case typeChange
+    }
+
+    /// Repository-relative path, `/`-separated.
+    public let path: String
+    public let status: Status
+    /// Full hex OID on the old side, `nil` when the path was added.
+    public let oldOID: String?
+    /// Full hex OID on the new side, `nil` when the path was deleted.
+    public let newOID: String?
+    /// Git file mode on the old side (e.g. `0o100644`), `nil` when added.
+    public let oldMode: UInt32?
+    /// Git file mode on the new side (e.g. `0o100755`), `nil` when deleted.
+    public let newMode: UInt32?
+
+    public init(
+        path: String,
+        status: Status,
+        oldOID: String?,
+        newOID: String?,
+        oldMode: UInt32?,
+        newMode: UInt32?
+    ) {
+        self.path = path
+        self.status = status
+        self.oldOID = oldOID
+        self.newOID = newOID
+        self.oldMode = oldMode
+        self.newMode = newMode
+    }
+}
+
 extension Repository {
+
+    /// Typed tree-to-tree diff by path — the structured equivalent of
+    /// `git diff-tree -r --raw --no-renames <from> <to> -- <paths>`.
+    ///
+    /// `from` and `to` are any commit-ish or tree-ish; a `nil` `from`
+    /// means the empty tree, so every entry of `to` is an addition.
+    /// File ↔ symlink (and other object-type) changes report
+    /// ``TreeChange/Status/typeChange``; renames are never detected, so
+    /// a moved file is a deletion plus an addition. Results are in
+    /// path order.
+    public func treeChanges(
+        from: String?,
+        to: String,
+        paths: [String] = []
+    ) throws -> [TreeChange] {
+        // libgit2 treats a NULL old tree as the empty tree.
+        let oldTree = try from.flatMap { try resolveTree(spec: $0, repo: repo) }
+        defer { if oldTree != nil { git_tree_free(oldTree) } }
+        let newTree = try resolveTree(spec: to, repo: repo)
+        defer { git_tree_free(newTree) }
+
+        return try withDiffOptions(paths: paths) { opts in
+            // C enums import as Int32 on Windows, UInt32 elsewhere.
+            opts.flags |= UInt32(GIT_DIFF_INCLUDE_TYPECHANGE.rawValue)
+            var diff: OpaquePointer?
+            try check(git_diff_tree_to_tree(&diff, repo, oldTree, newTree, &opts))
+            defer { git_diff_free(diff) }
+
+            let count = Int(git_diff_num_deltas(diff))
+            var changes: [TreeChange] = []
+            changes.reserveCapacity(count)
+            for i in 0..<count {
+                guard let delta = git_diff_get_delta(diff, i) else { continue }
+                changes.append(try treeChange(delta.pointee))
+            }
+            return changes
+        }
+    }
+
+    private func treeChange(_ d: git_diff_delta) throws -> TreeChange {
+        let status: TreeChange.Status
+        switch d.status {
+        case GIT_DELTA_ADDED: status = .added
+        case GIT_DELTA_DELETED: status = .deleted
+        case GIT_DELTA_MODIFIED: status = .modified
+        case GIT_DELTA_TYPECHANGE: status = .typeChange
+        default:
+            // Renames/copies are off and unmodified entries are not
+            // requested, so libgit2 cannot report anything else here.
+            throw Libgit2Error(code: -1, klass: 0,
+                message: "unexpected tree delta status \(d.status.rawValue)")
+        }
+        var oldID = d.old_file.id
+        var newID = d.new_file.id
+        let hasOld = status != .added
+        let hasNew = status != .deleted
+        return TreeChange(
+            path: String(cString: d.new_file.path ?? d.old_file.path),
+            status: status,
+            oldOID: hasOld ? formatOID(&oldID) : nil,
+            newOID: hasNew ? formatOID(&newID) : nil,
+            oldMode: hasOld ? UInt32(d.old_file.mode) : nil,
+            newMode: hasNew ? UInt32(d.new_file.mode) : nil
+        )
+    }
+
+    /// Run `body` with initialised diff options whose pathspec is
+    /// `paths`. The strdup'd pathspec copies stay alive for the whole
+    /// body so libgit2 can read them while building and walking the diff.
+    private func withDiffOptions<T>(
+        paths: [String],
+        _ body: (inout git_diff_options) throws -> T
+    ) throws -> T {
+        var copies: [UnsafeMutablePointer<CChar>?] = paths.map { strdup($0) }
+        defer { for c in copies { free(c) } }
+
+        return try copies.withUnsafeMutableBufferPointer { pathBuf -> T in
+            var opts = git_diff_options()
+            try check(git_diff_options_init(&opts, UInt32(GIT_DIFF_OPTIONS_VERSION)))
+            if !paths.isEmpty {
+                opts.pathspec = git_strarray(strings: pathBuf.baseAddress, count: pathBuf.count)
+            }
+            return try body(&opts)
+        }
+    }
 
     /// Produce diff output as a single string. Mirrors `git diff`'s
     /// stdout for the matching invocation. Returns the empty string
@@ -47,17 +182,7 @@ extension Repository {
         paths: [String] = [],
         contextLines: UInt32? = nil
     ) throws -> String {
-        // Hold the strdup'd pathspec copies for the entire body so
-        // libgit2 can read them while walking the diff.
-        var copies: [UnsafeMutablePointer<CChar>?] = paths.map { strdup($0) }
-        defer { for c in copies { free(c) } }
-
-        return try copies.withUnsafeMutableBufferPointer { pathBuf -> String in
-            var opts = git_diff_options()
-            try check(git_diff_options_init(&opts, UInt32(GIT_DIFF_OPTIONS_VERSION)))
-            if !paths.isEmpty {
-                opts.pathspec = git_strarray(strings: pathBuf.baseAddress, count: pathBuf.count)
-            }
+        try withDiffOptions(paths: paths) { opts -> String in
             if let contextLines {
                 opts.context_lines = contextLines
             }

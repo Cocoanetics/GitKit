@@ -150,7 +150,7 @@ extension RepositoryAmendTests {
                 #expect(line.contains(" Env Committer <env@example.com> 1770026400 +0100\t"))
             },
             amend: { repo, env in
-                try repo.amendDetailed(message: "from env\n", env: env)
+                _ = try repo.amendDetailed(message: "from env\n", env: env)
             })
     }
 }

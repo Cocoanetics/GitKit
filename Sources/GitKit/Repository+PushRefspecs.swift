@@ -448,7 +448,7 @@ extension Repository {
         guard git_reference_normalize_name(&buffer, buffer.count, plain, flags) == 0 else {
             return false
         }
-        return String(cString: buffer) == plain
+        return buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) } == plain
     }
 
     /// A full object ID in hex, SHA-1 or SHA-256.

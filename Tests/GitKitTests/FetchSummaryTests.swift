@@ -314,7 +314,7 @@ struct FetchSummaryTests {
         defer { fixtures.removeAll() }
         let fixture = try makeFixture()
         defer { fixture.remove() }
-        let (remote, work, git, kit) = (fixture.remote, fixture.work, fixture.git, fixture.kit)
+        let (work, git, kit) = (fixture.work, fixture.git, fixture.kit)
         try runGit(["commit", "-q", "--allow-empty", "-m", "two"], in: work)
         try runGit(["branch", "a-much-longer-branch-name"], in: work)
         try runGit(["tag", "v1"], in: work)

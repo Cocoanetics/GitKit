@@ -76,7 +76,7 @@ final class ConfigIncludePolicyBox {
         let owned = Unmanaged.passRetained(ConfigIncludePolicyBox(policy))
         let status = gitkit_config_set_include_policy(
             repo, configIncludeTrampoline, owned.toOpaque(),
-            { Unmanaged<ConfigIncludePolicyBox>.fromOpaque($0!).retain() },
+            { _ = Unmanaged<ConfigIncludePolicyBox>.fromOpaque($0!).retain() },
             { Unmanaged<ConfigIncludePolicyBox>.fromOpaque($0!).release() })
         if status != 0 { owned.release() }
         return status

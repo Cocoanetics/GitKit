@@ -242,7 +242,7 @@ enum MergeTreeFixture {
         defer { git_signature_free(sig) }
 
         var commitOID = git_oid()
-        try parentCommits.withUnsafeMutableBufferPointer { buf in
+        _ = try parentCommits.withUnsafeMutableBufferPointer { buf in
             try check(git_commit_create(
                 &commitOID, repo.repo, nil, sig, sig, "UTF-8", message, tree, buf.count, buf.baseAddress))
         }
@@ -263,7 +263,7 @@ enum MergeTreeFixture {
 
         for (path, (data, mode)) in files.sorted(by: { $0.key < $1.key }) {
             var blobOID = git_oid()
-            try data.withUnsafeBytes { raw in
+            _ = try data.withUnsafeBytes { raw in
                 try check(git_odb_write(&blobOID, odb, raw.baseAddress, raw.count, GIT_OBJECT_BLOB))
             }
             var entry = git_index_entry()
