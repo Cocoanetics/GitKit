@@ -157,6 +157,10 @@ StatusEntry.ChangeKind.newFile
 StatusEntry.ChangeKind.renamed
 StatusEntry.ChangeKind.typeChange
 StatusEntry.ChangeKind.unchanged
+TreeChange.Status.added
+TreeChange.Status.deleted
+TreeChange.Status.modified
+TreeChange.Status.typeChange
 TreeEntry.Kind.blob
 TreeEntry.Kind.commit
 TreeEntry.Kind.tag

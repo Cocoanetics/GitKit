@@ -291,5 +291,199 @@ struct RepositoryDiffTests {
             .indexVsHead, format: .nameOnly, paths: ["a.txt"])
         #expect(onlyA.trimmingCharacters(in: .whitespacesAndNewlines) == "a.txt")
     }
+
+    // MARK: - treeChanges
+
+    private func commitAll(_ message: String, in dir: URL) throws {
+        try runGit(["add", "-A"], in: dir)
+        try runGit(["commit", "-q", "-m", message], in: dir)
+    }
+
+    /// Parse `git diff-tree -r --raw --no-renames --no-abbrev` into the
+    /// `TreeChange` values real git reports, so each case is checked
+    /// against git itself.
+    private func gitTreeChanges(_ args: [String], in dir: URL) throws -> [TreeChange] {
+        let out = try runGit(
+            ["diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev"] + args, in: dir)
+        let zeroOID = String(repeating: "0", count: 40)
+        return try out.split(separator: "\n").map { line in
+            let parts = line.split(separator: "\t", maxSplits: 1)
+            let fields = parts[0].dropFirst().split(separator: " ")
+            guard parts.count == 2, fields.count == 5 else {
+                throw Failure("unexpected diff-tree line: \(line)")
+            }
+            let status: TreeChange.Status
+            switch fields[4] {
+            case "A": status = .added
+            case "D": status = .deleted
+            case "M": status = .modified
+            case "T": status = .typeChange
+            default: throw Failure("unexpected diff-tree status: \(line)")
+            }
+            func mode(_ s: Substring) -> UInt32? {
+                s == "000000" ? nil : UInt32(s, radix: 8)
+            }
+            func oid(_ s: Substring) -> String? {
+                s == zeroOID ? nil : String(s)
+            }
+            return TreeChange(
+                path: String(parts[1]), status: status,
+                oldOID: oid(fields[2]), newOID: oid(fields[3]),
+                oldMode: mode(fields[0]), newMode: mode(fields[1]))
+        }
+    }
+
+    private func revParse(_ spec: String, in dir: URL) throws -> String {
+        try runGit(["rev-parse", spec], in: dir)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    @Test("treeChanges reports an added file")
+    func treeChangesAdded() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        try Data("new\n".utf8).write(to: dir.appendingPathComponent("b.txt"))
+        try commitAll("add b", in: dir)
+
+        let changes = try Repository.open(at: dir).treeChanges(from: "HEAD~1", to: "HEAD")
+        #expect(changes == [TreeChange(
+            path: "b.txt", status: .added,
+            oldOID: nil, newOID: try revParse("HEAD:b.txt", in: dir),
+            oldMode: nil, newMode: 0o100644)])
+        #expect(changes == (try gitTreeChanges(["HEAD~1", "HEAD"], in: dir)))
+    }
+
+    @Test("treeChanges reports a deleted file")
+    func treeChangesDeleted() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        try runGit(["rm", "-q", "a.txt"], in: dir)
+        try runGit(["commit", "-q", "-m", "rm a"], in: dir)
+
+        let changes = try Repository.open(at: dir).treeChanges(from: "HEAD~1", to: "HEAD")
+        #expect(changes == [TreeChange(
+            path: "a.txt", status: .deleted,
+            oldOID: try revParse("HEAD~1:a.txt", in: dir), newOID: nil,
+            oldMode: 0o100644, newMode: nil)])
+        #expect(changes == (try gitTreeChanges(["HEAD~1", "HEAD"], in: dir)))
+    }
+
+    @Test("treeChanges reports a content modification")
+    func treeChangesModified() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        try Data("changed\n".utf8).write(to: dir.appendingPathComponent("a.txt"))
+        try commitAll("edit a", in: dir)
+
+        let changes = try Repository.open(at: dir).treeChanges(from: "HEAD~1", to: "HEAD")
+        #expect(changes == [TreeChange(
+            path: "a.txt", status: .modified,
+            oldOID: try revParse("HEAD~1:a.txt", in: dir),
+            newOID: try revParse("HEAD:a.txt", in: dir),
+            oldMode: 0o100644, newMode: 0o100644)])
+        #expect(changes == (try gitTreeChanges(["HEAD~1", "HEAD"], in: dir)))
+    }
+
+    @Test("treeChanges reports a 100644 → 100755 mode change as modified")
+    func treeChangesModeChange() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        try runGit(["update-index", "--chmod=+x", "a.txt"], in: dir)
+        try runGit(["commit", "-q", "-m", "chmod a"], in: dir)
+
+        let changes = try Repository.open(at: dir).treeChanges(from: "HEAD~1", to: "HEAD")
+        let oid = try revParse("HEAD:a.txt", in: dir)
+        #expect(changes == [TreeChange(
+            path: "a.txt", status: .modified,
+            oldOID: oid, newOID: oid,
+            oldMode: 0o100644, newMode: 0o100755)])
+        #expect(changes == (try gitTreeChanges(["HEAD~1", "HEAD"], in: dir)))
+    }
+
+    @Test("treeChanges reports file ↔ symlink as typeChange")
+    func treeChangesTypeChange() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let file = dir.appendingPathComponent("a.txt")
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createSymbolicLink(atPath: file.path, withDestinationPath: "target")
+        try commitAll("a becomes a symlink", in: dir)
+
+        let repo = try Repository.open(at: dir)
+        let toLink = try repo.treeChanges(from: "HEAD~1", to: "HEAD")
+        #expect(toLink == [TreeChange(
+            path: "a.txt", status: .typeChange,
+            oldOID: try revParse("HEAD~1:a.txt", in: dir),
+            newOID: try revParse("HEAD:a.txt", in: dir),
+            oldMode: 0o100644, newMode: 0o120000)])
+        #expect(toLink == (try gitTreeChanges(["HEAD~1", "HEAD"], in: dir)))
+
+        let toFile = try repo.treeChanges(from: "HEAD", to: "HEAD~1")
+        #expect(toFile.map(\.status) == [.typeChange])
+        #expect(toFile == (try gitTreeChanges(["HEAD", "HEAD~1"], in: dir)))
+    }
+
+    @Test("treeChanges reports a gitlink move as modified with commit OIDs")
+    func treeChangesGitlink() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let first = try revParse("HEAD", in: dir)
+        try runGit(["update-index", "--add", "--cacheinfo", "160000,\(first),sub"], in: dir)
+        try runGit(["commit", "-q", "-m", "add gitlink"], in: dir)
+        try Data("more\n".utf8).write(to: dir.appendingPathComponent("a.txt"))
+        // Stage a.txt alone: `commit -a` would drop the gitlink, whose
+        // directory is absent from the working tree.
+        try runGit(["add", "a.txt"], in: dir)
+        try runGit(["commit", "-q", "-m", "bump"], in: dir)
+        let second = try revParse("HEAD", in: dir)
+        try runGit(["update-index", "--cacheinfo", "160000,\(second),sub"], in: dir)
+        try runGit(["commit", "-q", "-m", "move gitlink"], in: dir)
+
+        let changes = try Repository.open(at: dir)
+            .treeChanges(from: "HEAD~1", to: "HEAD", paths: ["sub"])
+        #expect(changes == [TreeChange(
+            path: "sub", status: .modified,
+            oldOID: first, newOID: second,
+            oldMode: 0o160000, newMode: 0o160000)])
+        #expect(changes == (try gitTreeChanges(["HEAD~1", "HEAD", "--", "sub"], in: dir)))
+    }
+
+    @Test("treeChanges honours the pathspec filter")
+    func treeChangesPathspec() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        try Data("a-edit\n".utf8).write(to: dir.appendingPathComponent("a.txt"))
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("dir"), withIntermediateDirectories: true)
+        try Data("x\n".utf8).write(to: dir.appendingPathComponent("dir/x.txt"))
+        try Data("y\n".utf8).write(to: dir.appendingPathComponent("dir/y.txt"))
+        try commitAll("several", in: dir)
+
+        let repo = try Repository.open(at: dir)
+        let all = try repo.treeChanges(from: "HEAD~1", to: "HEAD")
+        #expect(all.map(\.path) == ["a.txt", "dir/x.txt", "dir/y.txt"])
+        #expect(all == (try gitTreeChanges(["HEAD~1", "HEAD"], in: dir)))
+
+        let onlyDir = try repo.treeChanges(from: "HEAD~1", to: "HEAD", paths: ["dir"])
+        #expect(onlyDir.map(\.path) == ["dir/x.txt", "dir/y.txt"])
+        #expect(onlyDir == (try gitTreeChanges(["HEAD~1", "HEAD", "--", "dir"], in: dir)))
+
+        let onlyA = try repo.treeChanges(from: "HEAD~1", to: "HEAD", paths: ["a.txt"])
+        #expect(onlyA.map(\.path) == ["a.txt"])
+        #expect(onlyA == (try gitTreeChanges(["HEAD~1", "HEAD", "--", "a.txt"], in: dir)))
+    }
+
+    @Test("treeChanges from nil treats the root commit as all additions")
+    func treeChangesRootCommit() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+
+        let changes = try Repository.open(at: dir).treeChanges(from: nil, to: "HEAD")
+        #expect(changes == [TreeChange(
+            path: "a.txt", status: .added,
+            oldOID: nil, newOID: try revParse("HEAD:a.txt", in: dir),
+            oldMode: nil, newMode: 0o100644)])
+        #expect(changes == (try gitTreeChanges(["--root", "--no-commit-id", "HEAD"], in: dir)))
+    }
 }
 #endif
