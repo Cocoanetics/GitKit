@@ -123,12 +123,13 @@ public final class PrivateIndex {
         return try mutableCopies.withUnsafeMutableBufferPointer { buffer in
             var opts = git_diff_options()
             try check(git_diff_options_init(&opts, UInt32(GIT_DIFF_OPTIONS_VERSION)))
-            opts.flags = GIT_DIFF_INCLUDE_UNTRACKED.rawValue
-                | GIT_DIFF_RECURSE_UNTRACKED_DIRS.rawValue
+            // UInt32(…): the enum's raw type is Int32 on Windows.
+            opts.flags = UInt32(GIT_DIFF_INCLUDE_UNTRACKED.rawValue)
+                | UInt32(GIT_DIFF_RECURSE_UNTRACKED_DIRS.rawValue)
                 // Lists the unchanged files libgit2 hashed, to record their stat.
-                | GIT_DIFF_INCLUDE_UNMODIFIED.rawValue
-                | GIT_DIFF_INCLUDE_TYPECHANGE.rawValue
-                | GIT_DIFF_IGNORE_SUBMODULES.rawValue
+                | UInt32(GIT_DIFF_INCLUDE_UNMODIFIED.rawValue)
+                | UInt32(GIT_DIFF_INCLUDE_TYPECHANGE.rawValue)
+                | UInt32(GIT_DIFF_IGNORE_SUBMODULES.rawValue)
             if !paths.isEmpty {
                 opts.pathspec = git_strarray(strings: buffer.baseAddress, count: buffer.count)
             }
