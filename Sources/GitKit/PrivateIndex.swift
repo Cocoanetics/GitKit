@@ -188,12 +188,16 @@ public final class PrivateIndex {
 
     /// The errors libgit2's hashing reports for a file that changed under
     /// it (odb.c `git_odb__hashfd`, futils.c `git_futils_readbuffer_fd`,
-    /// and an open that no longer finds the file).
+    /// and an open that no longer finds the file). `git_odb__hashlink`,
+    /// which hashes symbolic links, stats and opens again and returns -1
+    /// rather than `GIT_ENOTFOUND`, so its messages count too.
     static func isFileChange(_ error: Libgit2Error) -> Bool {
         switch error.klass {
         case Int32(GIT_ERROR_OS.rawValue):
-            return error.message.hasPrefix("error reading file for hashing")
-                || error.code == GIT_ENOTFOUND.rawValue
+            return error.code == GIT_ENOTFOUND.rawValue
+                || error.message.hasPrefix("error reading file for hashing")
+                || error.message.hasPrefix("could not find '")
+                || error.message.hasPrefix("failed to read symlink data")
         case Int32(GIT_ERROR_FILESYSTEM.rawValue):
             return error.message.hasPrefix("could not read (expected")
         default:

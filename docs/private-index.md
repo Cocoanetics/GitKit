@@ -63,10 +63,11 @@ Path case, the executable bit and symbolic links follow `core.ignorecase`,
   clean filters registered with `GitFilters`), and a symbolic link hashes
   its target. A CRLF checkout of an LF blob, or a file whose clean filter
   rewrites it (LFS-style), is therefore not a change.
-- **Files being written do not fail an operation.** A file another process
-  truncates or deletes between libgit2's `lstat` and its read makes the hash
-  fail ("error reading file for hashing", "could not read (expected …)", or
-  not found). `changes`, `record` and `refresh` run again after a short pause
+- **Files being written do not fail an operation.** A file or symbolic link
+  another process truncates, deletes or replaces between libgit2's `lstat`
+  and its read makes the hash fail ("error reading file for hashing", "could
+  not read (expected …)", "could not find '…'", "failed to read symlink
+  data", or not found). `changes`, `record` and `refresh` run again after a short pause
   (up to five times), and then see the file settled or report it as changed.
 
 `PrivateIndexTests` covers each of these.

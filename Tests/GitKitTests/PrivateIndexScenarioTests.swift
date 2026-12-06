@@ -142,7 +142,7 @@ extension PrivateIndexTests {
         try expectMatchesGit(index, in: dir)
     }
 
-    @Test("a file that shrinks or vanishes while it is hashed is retried; other errors are not")
+    @Test("a file or symbolic link that shrinks or vanishes while it is hashed is retried; other errors are not")
     func fileChangeRetries() throws {
         let shrank = Libgit2Error(code: -1, klass: Int32(GIT_ERROR_OS.rawValue),
                                   message: "error reading file for hashing")
@@ -150,9 +150,15 @@ extension PrivateIndexTests {
                                           message: "could not read (expected 12 bytes, read 0)")
         let vanished = Libgit2Error(code: GIT_ENOTFOUND.rawValue, klass: Int32(GIT_ERROR_OS.rawValue),
                                     message: "could not find 'a.txt' to open")
+        // git_odb__hashlink: a link removed or replaced before its own lstat,
+        // readlink or open.
+        let linkGone = Libgit2Error(code: -1, klass: Int32(GIT_ERROR_OS.rawValue),
+                                    message: "could not find 'b.txt' to stat")
+        let linkUnreadable = Libgit2Error(code: -1, klass: Int32(GIT_ERROR_OS.rawValue),
+                                          message: "failed to read symlink data for 'b.txt'")
         let other = Libgit2Error(code: -1, klass: Int32(GIT_ERROR_INDEX.rawValue), message: "corrupt index")
 
-        for error in [shrank, shrankFiltered, vanished] {
+        for error in [shrank, shrankFiltered, vanished, linkGone, linkUnreadable] {
             var calls = 0
             let result = try PrivateIndex.retryingWhileFilesChange {
                 calls += 1
