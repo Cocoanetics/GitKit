@@ -162,7 +162,8 @@ struct CommitTreeTests {
         let caller = Thread.current
         signer.callback = {
             #expect(Thread.current === caller)
-            let gitDir = URL(fileURLWithPath: try #require(repo.gitDir()))
+            let path = try repo.gitDir()
+            let gitDir = URL(fileURLWithPath: try #require(path))
             for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock"] {
                 #expect(!FileManager.default.fileExists(atPath: gitDir.appendingPathComponent(lock).path))
             }
