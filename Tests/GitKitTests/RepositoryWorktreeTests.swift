@@ -5,6 +5,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import CGitKit
 @testable import GitKit
 
 @Suite("Repository worktrees")
@@ -405,6 +406,199 @@ struct RepositoryWorktreeTests {
 
         try repo.worktreeRemove(name: info.name, force: true)
         #expect(!FileManager.default.fileExists(atPath: worktree.path))
+    }
+}
+extension RepositoryWorktreeTests {
+
+    @Test("a corrupt linked HEAD retains the primary, healthy siblings and broken entry",
+          arguments: ["not a ref", "ref: refs/heads/bad name\n"])
+    func listSurvivesCorruptLinkedHEAD(contents: String) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        let head = try repo.resolveOID("HEAD")
+        for name in ["a", "b"] {
+            try repo.worktreeAdd(path: dir.appendingPathComponent(name), branch: name)
+        }
+        try contents.write(to: dir.appendingPathComponent(".git/worktrees/b/HEAD"),
+                           atomically: true, encoding: .utf8)
+
+        let all = try repo.worktreeList()
+        #expect(all.count == 3)
+        #expect(all.first?.head == head)
+        for entries in [all, try repo.linkedWorktreeList()] {
+            #expect(entries.first { $0.name == "a" }?.head == head)
+            let broken = try #require(entries.first { $0.name == "b" })
+            #expect(broken.head == nil)
+            #expect(canonicalPath(broken.path) == canonicalPath(dir.appendingPathComponent("b")))
+        }
+    }
+
+    @Test("listing and pruning skip only an entry that vanished after enumeration", arguments: [false, true])
+    func listedWorktreeDisappears(prune: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        for name in ["a", "b", "c"] {
+            try repo.worktreeAdd(path: dir.appendingPathComponent(name), branch: name)
+        }
+        let names = try repo.linkedWorktreeList().map(\.name).sorted()
+        #expect(names == ["a", "b", "c"])
+        // The very snapshot the production loop consumes, with no scheduler race.
+        try FileManager.default.removeItem(at: dir.appendingPathComponent(".git/worktrees/b"))
+        if prune {
+            try FileManager.default.removeItem(at: dir.appendingPathComponent("c"))
+            #expect(try repo.worktreePrune(names: names) == ["c"])
+            #expect(try repo.linkedWorktreeList().map(\.name) == ["a"])
+        } else {
+            #expect(try repo.linkedWorktreeList(names: names).map(\.name) == ["a", "c"])
+        }
+    }
+
+    @Test("a lookup failure reports its own name, never a seeded sibling error", arguments: [false, true])
+    func lookupErrorIsFresh(incomplete: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        if incomplete {
+            try FileManager.default.createDirectory(
+                at: dir.appendingPathComponent(".git/worktrees/broken"), withIntermediateDirectories: true)
+        }
+        git_error_set_str(Int32(GIT_ERROR_OS.rawValue), "unrelated sibling shallow stat")
+        defer { git_error_clear() }
+        let error = #expect(throws: Libgit2Error.self) {
+            try repo.worktreeRemove(name: "broken")
+        }
+        #expect(error?.code == (incomplete ? -1 : GIT_ENOTFOUND.rawValue))
+        #expect(error?.message.contains("broken") == true)
+        #expect(error?.message.contains("lookup") == true)
+        #expect(error?.message.contains("unrelated") == false)
+    }
+
+    @Test("an unreadable linked HEAD leaves the entry's other metadata available",
+          .enabled(if: getuid() != 0, "root bypasses file read permissions"))
+    func listSurvivesUnreadableLinkedHEAD() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        try repo.worktreeAdd(path: dir.appendingPathComponent("b"), branch: "b")
+        let head = dir.appendingPathComponent(".git/worktrees/b/HEAD")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: head.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: head.path) }
+        let entries = try repo.worktreeList()
+        #expect(entries.count == 2)
+        #expect(entries.first?.head != nil)
+        #expect(entries.last?.head == nil)
+    }
+
+    @Test("listing and pruning propagate lookup failures other than not-found", arguments: [false, true])
+    func incompleteAdminDirectoryStillThrows(prune: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent(".git/worktrees/broken"), withIntermediateDirectories: true)
+        let error = #expect(throws: Libgit2Error.self) {
+            if prune { _ = try repo.worktreePrune(names: ["broken"]) }
+            else { _ = try repo.linkedWorktreeList(names: ["broken"]) }
+        }
+        #expect(error?.code == -1)
+        #expect(error?.message.contains("broken") == true)
+    }
+
+    @Test("listing preserves configuration and include-policy failures", arguments: [false, true])
+    func linkedOpenFailureStillThrows(denyInclude: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        try repo.worktreeAdd(path: dir.appendingPathComponent("b"), branch: "b")
+        let config = dir.appendingPathComponent(".git/config")
+        let included = dir.appendingPathComponent("included.config")
+        try "[test]\nvalue = yes\n".write(to: included, atomically: true, encoding: .utf8)
+        let extra = denyInclude
+            ? "\n[includeIf \"gitdir:**/worktrees/b\"]\npath = \(included.path)\n"
+            : "\n[broken config\n"
+        try (String(contentsOf: config, encoding: .utf8) + extra)
+            .write(to: config, atomically: true, encoding: .utf8)
+        let configuration = OperationConfiguration(levels: [], includePolicy: ConfigIncludePolicy { _ in false })
+        for list in [repo.worktreeList, repo.linkedWorktreeList] {
+            let error = #expect(throws: Libgit2Error.self) {
+                try Repository.withOperationConfiguration(configuration) { try list() }
+            }
+            #expect(error?.klass == Int32(GIT_ERROR_CONFIG.rawValue))
+            if denyInclude { #expect(error?.message.contains("not authorised") == true) }
+        }
+    }
+
+    @Test("listing and pruning preserve cancellation", arguments: [false, true])
+    func enumerationCancellation(prune: Bool) async throws {
+        try await Task {
+            let temporary = TemporaryRepositories()
+            defer { temporary.removeAll() }
+            let repo = try Repository.initialize(at: temporary.directory("cancelled"))
+            withUnsafeCurrentTask { $0?.cancel() }
+            #expect(throws: CancellationError.self) {
+                if prune { _ = try repo.worktreePrune(names: ["missing"]) }
+                else { _ = try repo.linkedWorktreeList(names: ["missing"]) }
+            }
+        }.value
+    }
+
+    @Test("linked HEAD opens enforce the repository policy and restore it after failure", arguments: [false, true])
+    func linkedHEADUsesRepositoryPolicy(installAfterOpening: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let unrestricted = try Repository.open(at: dir)
+        try unrestricted.worktreeAdd(path: dir.appendingPathComponent("b"), branch: "b")
+        let included = dir.appendingPathComponent("included.config")
+        try "[test]\nvalue = yes\n".write(to: included, atomically: true, encoding: .utf8)
+        let config = dir.appendingPathComponent(".git/config")
+        try (String(contentsOf: config, encoding: .utf8)
+             + "\n[includeIf \"gitdir:**/worktrees/b\"]\npath = \(included.path)\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+        let policy = ConfigIncludePolicy { $0.path != included.path }
+        let guarded = try Repository.open(at: dir, includePolicy: installAfterOpening ? nil : policy)
+        if installAfterOpening { try guarded.setIncludePolicy(policy) }
+        let verify = {
+            for list in [guarded.worktreeList, guarded.linkedWorktreeList] {
+                let error = #expect(throws: Libgit2Error.self) { try list() }
+                #expect(error?.message == "include of '\(included.path)' is not authorised")
+                // A failed open must not leave the repository's policy on the thread.
+                let entries = try unrestricted.linkedWorktreeList()
+                #expect(entries.first?.head != nil)
+            }
+        }
+        try verify()
+        let allowing = OperationConfiguration(levels: [], includePolicy: ConfigIncludePolicy { _ in true })
+        try Repository.withOperationConfiguration(allowing) { try verify() }
+    }
+
+    @Test("linked HEAD opens restore the outer policy after success", arguments: [false, true])
+    func linkedHEADRestoresOuterPolicy(installAfterOpening: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let unrestricted = try Repository.open(at: dir)
+        try unrestricted.worktreeAdd(path: dir.appendingPathComponent("b"), branch: "b")
+        let included = dir.appendingPathComponent("included.config")
+        try "[test]\nvalue = yes\n".write(to: included, atomically: true, encoding: .utf8)
+        let config = dir.appendingPathComponent(".git/config")
+        try (String(contentsOf: config, encoding: .utf8)
+             + "\n[includeIf \"gitdir:**/worktrees/b\"]\npath = \(included.path)\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+        let policy = ConfigIncludePolicy { _ in true }
+        let allowed = try Repository.open(at: dir, includePolicy: installAfterOpening ? nil : policy)
+        if installAfterOpening { try allowed.setIncludePolicy(policy) }
+        let refusing = OperationConfiguration(
+            levels: [], includePolicy: ConfigIncludePolicy { $0.path != included.path })
+        try Repository.withOperationConfiguration(refusing) {
+            for list in [allowed.worktreeList, allowed.linkedWorktreeList] {
+                let entries = try list()
+                #expect(entries.last?.head != nil)
+                let error = #expect(throws: Libgit2Error.self) { try unrestricted.linkedWorktreeList() }
+                #expect(error?.message == "include of '\(included.path)' is not authorised")
+            }
+        }
+        #expect(try unrestricted.linkedWorktreeList().first?.head != nil)
     }
 }
 #endif

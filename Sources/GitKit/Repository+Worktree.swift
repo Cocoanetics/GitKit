@@ -21,7 +21,7 @@ public struct WorktreeInfo: Sendable, Equatable {
     /// Filesystem location of the working tree.
     public let path: URL
     /// Full 40-character SHA pointed at by the worktree's HEAD, or nil
-    /// for an unborn/missing HEAD.
+    /// for an unborn/missing HEAD, or an unreadable/corrupt linked HEAD.
     public let head: String?
     /// True when the worktree is locked.
     public let isLocked: Bool
@@ -289,16 +289,20 @@ extension Repository {
     /// List linked worktrees registered for this repository.
     ///
     /// This wraps libgit2's linked-worktree list, so the primary worktree is
-    /// not included.
+    /// not included. Entries that disappear after enumeration are skipped;
+    /// an unreadable linked HEAD is reported as nil.
     public func linkedWorktreeList() throws -> [WorktreeInfo] {
-        let names = try linkedWorktreeNames()
+        try linkedWorktreeList(names: linkedWorktreeNames())
+    }
+
+    // Consume a snapshot separately so disappearance after enumeration is testable.
+    func linkedWorktreeList(names: [String]) throws -> [WorktreeInfo] {
         var result: [WorktreeInfo] = []
         result.reserveCapacity(names.count)
         for name in names {
             try Task.checkCancellation()
 
-            var worktree: OpaquePointer?
-            try check(git_worktree_lookup(&worktree, repo, name))
+            guard let worktree = try lookupWorktree(name: name, allowMissing: true) else { continue }
             defer { git_worktree_free(worktree) }
 
             result.append(try worktreeInfo(name: name, worktree: worktree))
@@ -311,8 +315,7 @@ extension Repository {
     /// With `force == false`, the linked worktree must be clean. With
     /// `force == true`, local changes and locked worktrees are removed.
     public func worktreeRemove(name: String, force: Bool = false) throws {
-        var worktree: OpaquePointer?
-        try check(git_worktree_lookup(&worktree, repo, name))
+        let worktree = try lookupWorktree(name: name)
         defer { git_worktree_free(worktree) }
 
         if !force {
@@ -321,6 +324,7 @@ extension Repository {
         }
 
         var opts = git_worktree_prune_options()
+        git_error_clear()
         try check(git_worktree_prune_options_init(
             &opts, UInt32(GIT_WORKTREE_PRUNE_OPTIONS_VERSION)))
         opts.flags =
@@ -330,7 +334,8 @@ extension Repository {
             opts.flags |= UInt32(GIT_WORKTREE_PRUNE_LOCKED.rawValue)
         }
 
-        try check(git_worktree_prune(worktree, &opts))
+        git_error_clear()
+        try checkWorktree(git_worktree_prune(worktree, &opts), "worktree prune failed for '\(name)'")
     }
 
     /// Prune administrative data for worktrees that no longer have a
@@ -340,23 +345,29 @@ extension Repository {
     /// - Returns: the names of the worktrees that were pruned.
     @discardableResult
     public func worktreePrune() throws -> [String] {
+        try worktreePrune(names: linkedWorktreeNames())
+    }
+
+    func worktreePrune(names: [String]) throws -> [String] {
         var pruned: [String] = []
-        for name in try linkedWorktreeNames() {
+        for name in names {
             try Task.checkCancellation()
 
-            var worktree: OpaquePointer?
-            try check(git_worktree_lookup(&worktree, repo, name))
+            guard let worktree = try lookupWorktree(name: name, allowMissing: true) else { continue }
             defer { git_worktree_free(worktree) }
 
             var opts = git_worktree_prune_options()
+            git_error_clear()
             try check(git_worktree_prune_options_init(
                 &opts, UInt32(GIT_WORKTREE_PRUNE_OPTIONS_VERSION)))
 
+            git_error_clear()
             let prunableRC = git_worktree_is_prunable(worktree, &opts)
-            if prunableRC < 0 { try check(prunableRC) }
+            try checkWorktree(prunableRC, "worktree prune check failed for '\(name)'")
             guard prunableRC > 0 else { continue }
 
-            try check(git_worktree_prune(worktree, &opts))
+            git_error_clear()
+            try checkWorktree(git_worktree_prune(worktree, &opts), "worktree prune failed for '\(name)'")
             pruned.append(name)
         }
         return pruned
@@ -449,9 +460,27 @@ extension Repository {
         return missing
     }
 
+    private func checkWorktree(_ rc: Int32, _ fallback: String) throws {
+        // libgit2 can fail without setting an error (missing/incomplete admin directory).
+        if rc < 0 && (git_error_last()?.pointee.klass ?? 0) == 0 {
+            git_error_set_str(Int32(GIT_ERROR_WORKTREE.rawValue), fallback)
+        }
+        try check(rc)
+    }
+
+    private func lookupWorktree(name: String, allowMissing: Bool = false) throws -> OpaquePointer? {
+        var worktree: OpaquePointer?
+        git_error_clear()
+        let rc = git_worktree_lookup(&worktree, repo, name)
+        if allowMissing && rc == GIT_ENOTFOUND.rawValue { return nil }
+        try checkWorktree(rc, "worktree lookup failed for '\(name)'")
+        return worktree
+    }
+
     private func linkedWorktreeNames() throws -> [String] {
         var names = git_strarray()
-        try check(git_worktree_list(&names, repo))
+        git_error_clear()
+        try checkWorktree(git_worktree_list(&names, repo), "worktree list failed")
         defer { git_strarray_dispose(&names) }
 
         var result: [String] = []
@@ -501,6 +530,7 @@ extension Repository {
 
         let commonDir = try repositoryCommonDir()
         var primaryRepo: OpaquePointer?
+        git_error_clear()
         try check(git_repository_open_bare(&primaryRepo, commonDir.path))
         defer { git_repository_free(primaryRepo) }
         return try repositoryHeadOID(in: primaryRepo)
@@ -523,45 +553,50 @@ extension Repository {
                 message: "worktree '\(name)' has no path")
         }
         let path = URL(fileURLWithPath: String(cString: pathC), isDirectory: true)
-
         let locked = try worktreeIsLocked(worktree)
-
         var pruneOpts = git_worktree_prune_options()
+        git_error_clear()
         try check(git_worktree_prune_options_init(
             &pruneOpts, UInt32(GIT_WORKTREE_PRUNE_OPTIONS_VERSION)))
+        git_error_clear()
         let prunableRC = git_worktree_is_prunable(worktree, &pruneOpts)
-        if prunableRC < 0 { try check(prunableRC) }
+        try checkWorktree(prunableRC, "worktree prune check failed for '\(name)'")
 
         return WorktreeInfo(
             name: name,
             path: path,
-            head: try worktreeHeadOID(name: name),
+            head: try worktreeHeadOID(name: name, worktree: worktree),
             isLocked: locked,
             isPrunable: prunableRC > 0)
     }
 
-    private func worktreeHeadOID(name: String) throws -> String? {
-        var head: OpaquePointer?
-        let rc = git_repository_head_for_worktree(&head, repo, name)
-        if rc == GIT_EUNBORNBRANCH.rawValue || rc == GIT_ENOTFOUND.rawValue {
-            return nil
-        }
-        try check(rc)
-        defer { git_reference_free(head) }
-
-        guard let oid = git_reference_target(head) else { return nil }
-        return formatOID(oid)
+    private func worktreeHeadOID(name: String, worktree: OpaquePointer?) throws -> String? {
+        let restoreThreadPolicy = includePolicy.map { ConfigIncludePolicyBox($0).setForCurrentThread() }
+        defer { restoreThreadPolicy?() }
+        var linkedRepo: OpaquePointer?
+        git_error_clear()
+        let rc = git_repository_open_from_worktree(&linkedRepo, worktree)
+        if rc == GIT_ENOTFOUND.rawValue { return nil }
+        try checkWorktree(rc, "could not open worktree '\(name)' for HEAD")
+        defer { git_repository_free(linkedRepo) }
+        return try repositoryHeadOID(in: linkedRepo, tolerateUnreadable: true)
     }
 
-    private func repositoryHeadOID(in repository: OpaquePointer?) throws -> String? {
+    private func repositoryHeadOID(in repository: OpaquePointer?, tolerateUnreadable: Bool = false) throws -> String? {
         var head: OpaquePointer?
+        git_error_clear()
         let rc = git_repository_head(&head, repository)
+        defer { git_reference_free(head) }
         if rc == GIT_EUNBORNBRANCH.rawValue || rc == GIT_ENOTFOUND.rawValue {
             return nil
         }
-        try check(rc)
-        defer { git_reference_free(head) }
-
+        // Only reference reads are optional: repository opens and config policy failures still throw.
+        if tolerateUnreadable && rc < 0 && rc != GIT_EUSER.rawValue,
+           let klass = git_error_last()?.pointee.klass,
+           klass == GIT_ERROR_REFERENCE.rawValue || klass == GIT_ERROR_OS.rawValue {
+            return nil
+        }
+        try checkWorktree(rc, "worktree HEAD read failed")
         guard let oid = git_reference_target(head) else { return nil }
         return formatOID(oid)
     }
@@ -578,9 +613,10 @@ extension Repository {
 
     private func worktreeIsLocked(_ worktree: OpaquePointer?) throws -> Bool {
         var reason = git_buf()
+        git_error_clear()
         let rc = git_worktree_is_locked(&reason, worktree)
         defer { git_buf_dispose(&reason) }
-        if rc < 0 { try check(rc) }
+        try checkWorktree(rc, "worktree lock check failed")
         return rc > 0
     }
 
