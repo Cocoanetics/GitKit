@@ -455,6 +455,67 @@ public final class Repository {
             showsAuthorDate: false)
     }
 
+    /// Write a commit object from an existing tree and ordered parent commits,
+    /// returning its SHA. An empty `parents` array creates a root commit;
+    /// multiple parents create a merge in exactly the supplied order.
+    ///
+    /// `tree` and `parents` are full 40-character object IDs identifying a tree
+    /// and commits respectively; invalid IDs, wrong types and missing objects
+    /// throw ``Libgit2Error``. No implicit peeling is performed.
+    /// Works in bare repositories and never reads the index, checks out files,
+    /// or updates HEAD, references or reflogs. Reference updates belong to the
+    /// caller, which can publish the returned SHA with a separate ref update.
+    ///
+    /// Author and committer resolve separately via ``SignatureResolver``;
+    /// explicit identities still honor their role's date/timezone in `env`.
+    /// `sign` follows `commit.gpgsign` by default. Explicit `.sign` and
+    /// `.noSign` bypass signing config, with the same injected signer and
+    /// error behavior as ``commitDetailed(message:author:allowEmpty:env:sign:)``.
+    public func commitTree(
+        _ tree: String,
+        parents: [String],
+        message: String,
+        author: Signature? = nil,
+        committer: Signature? = nil,
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        sign: SignMode = .config
+    ) throws -> String {
+        func objectOID(_ sha: String) throws -> git_oid {
+            guard sha.utf8.count == 40 else {
+                throw Libgit2Error(code: GIT_EINVALIDSPEC.rawValue, klass: 0,
+                                  message: "expected a full 40-character object ID")
+            }
+            var oid = git_oid()
+            try check(git_oid_fromstr(&oid, sha))
+            return oid
+        }
+
+        var treeOID = try objectOID(tree)
+        var treeObject: OpaquePointer?
+        try check(git_tree_lookup(&treeObject, repo, &treeOID))
+        defer { git_tree_free(treeObject) }
+
+        var parentObjects: [OpaquePointer?] = []
+        defer { for parent in parentObjects { git_commit_free(parent) } }
+        for parent in parents {
+            var parentOID = try objectOID(parent)
+            var parentObject: OpaquePointer?
+            try check(git_commit_lookup(&parentObject, repo, &parentOID))
+            parentObjects.append(parentObject)
+        }
+
+        let authorSig = try SignatureResolver.resolve(
+            role: .author, override: author, repo: repo, env: env)
+        defer { git_signature_free(authorSig) }
+        let committerSig = try SignatureResolver.resolve(
+            role: .committer, override: committer, repo: repo, env: env)
+        defer { git_signature_free(committerSig) }
+        var commitOID = try createCommit(
+            updateRef: nil, author: authorSig, committer: committerSig,
+            message: message, tree: treeObject, parents: parentObjects, sign: sign)
+        return formatOID(&commitOID)
+    }
+
     // MARK: Internals
 
     /// Run `body` with an array of heap-allocated C strings (one per
