@@ -266,5 +266,36 @@ struct CommitTreeTests {
         #expect(sha.count == 40)
         try expectUnchanged(before, in: dir)
     }
+
+    @Test("object storage errors throw instead of returning a nonexistent SHA",
+          arguments: [SignMode.noSign, .config], [false, true])
+    func storageWriteFailure(sign: SignMode, bare: Bool) throws {
+        defer { fixtures.removeAll() }
+        let (dir, repo, tree) = try repository(bare: bare)
+        let parent = try oid(["commit-tree", tree], in: dir, input: "parent\n")
+        var message = "storage failure\n"
+        var expected = try oid(["commit-tree", tree, "-p", parent], in: dir, input: message)
+        // Keep the valid inputs in separate fanout directories from the
+        // commit whose write will fail. Git supplies the exact target SHA.
+        while [tree, parent].contains(where: { $0.prefix(2) == expected.prefix(2) }) {
+            message += "retry\n"
+            expected = try oid(["commit-tree", tree, "-p", parent], in: dir, input: message)
+        }
+        let gitDirPath = try repo.gitDir()
+        let gitDir = URL(fileURLWithPath: try #require(gitDirPath))
+        let fanout = gitDir.appendingPathComponent("objects/\(expected.prefix(2))")
+        try FileManager.default.moveItem(at: fanout, to: fixtures.url("saved-fanout"))
+        // A regular file blocks this fanout even when the tests run as root;
+        // tree and parent lookups still work, but the commit cannot be stored.
+        try Data("blocked fanout\n".utf8).write(to: fanout)
+        let before = try snapshot(dir, bare: bare, includeObjects: true)
+
+        #expect(throws: Libgit2Error.self) {
+            try repo.commitTree(tree, parents: [parent], message: message,
+                                env: Self.environment, sign: sign)
+        }
+        #expect(throws: Libgit2Error.self) { try repo.objectMetadata(of: expected) }
+        try expectUnchanged(before, in: dir, bare: bare, includeObjects: true)
+    }
 }
 #endif
