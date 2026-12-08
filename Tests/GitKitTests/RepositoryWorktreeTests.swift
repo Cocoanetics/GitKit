@@ -543,5 +543,62 @@ extension RepositoryWorktreeTests {
             }
         }.value
     }
+
+    @Test("linked HEAD opens enforce the repository policy and restore it after failure", arguments: [false, true])
+    func linkedHEADUsesRepositoryPolicy(installAfterOpening: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let unrestricted = try Repository.open(at: dir)
+        try unrestricted.worktreeAdd(path: dir.appendingPathComponent("b"), branch: "b")
+        let included = dir.appendingPathComponent("included.config")
+        try "[test]\nvalue = yes\n".write(to: included, atomically: true, encoding: .utf8)
+        let config = dir.appendingPathComponent(".git/config")
+        try (String(contentsOf: config, encoding: .utf8)
+             + "\n[includeIf \"gitdir:**/worktrees/b\"]\npath = \(included.path)\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+        let policy = ConfigIncludePolicy { $0.path != included.path }
+        let guarded = try Repository.open(at: dir, includePolicy: installAfterOpening ? nil : policy)
+        if installAfterOpening { try guarded.setIncludePolicy(policy) }
+        let verify = {
+            for list in [guarded.worktreeList, guarded.linkedWorktreeList] {
+                let error = #expect(throws: Libgit2Error.self) { try list() }
+                #expect(error?.message == "include of '\(included.path)' is not authorised")
+                // A failed open must not leave the repository's policy on the thread.
+                let entries = try unrestricted.linkedWorktreeList()
+                #expect(entries.first?.head != nil)
+            }
+        }
+        try verify()
+        let allowing = OperationConfiguration(levels: [], includePolicy: ConfigIncludePolicy { _ in true })
+        try Repository.withOperationConfiguration(allowing) { try verify() }
+    }
+
+    @Test("linked HEAD opens restore the outer policy after success", arguments: [false, true])
+    func linkedHEADRestoresOuterPolicy(installAfterOpening: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let unrestricted = try Repository.open(at: dir)
+        try unrestricted.worktreeAdd(path: dir.appendingPathComponent("b"), branch: "b")
+        let included = dir.appendingPathComponent("included.config")
+        try "[test]\nvalue = yes\n".write(to: included, atomically: true, encoding: .utf8)
+        let config = dir.appendingPathComponent(".git/config")
+        try (String(contentsOf: config, encoding: .utf8)
+             + "\n[includeIf \"gitdir:**/worktrees/b\"]\npath = \(included.path)\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+        let policy = ConfigIncludePolicy { _ in true }
+        let allowed = try Repository.open(at: dir, includePolicy: installAfterOpening ? nil : policy)
+        if installAfterOpening { try allowed.setIncludePolicy(policy) }
+        let refusing = OperationConfiguration(
+            levels: [], includePolicy: ConfigIncludePolicy { $0.path != included.path })
+        try Repository.withOperationConfiguration(refusing) {
+            for list in [allowed.worktreeList, allowed.linkedWorktreeList] {
+                let entries = try list()
+                #expect(entries.last?.head != nil)
+                let error = #expect(throws: Libgit2Error.self) { try unrestricted.linkedWorktreeList() }
+                #expect(error?.message == "include of '\(included.path)' is not authorised")
+            }
+        }
+        #expect(try unrestricted.linkedWorktreeList().first?.head != nil)
+    }
 }
 #endif

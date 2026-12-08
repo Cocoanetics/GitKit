@@ -553,9 +553,7 @@ extension Repository {
                 message: "worktree '\(name)' has no path")
         }
         let path = URL(fileURLWithPath: String(cString: pathC), isDirectory: true)
-
         let locked = try worktreeIsLocked(worktree)
-
         var pruneOpts = git_worktree_prune_options()
         git_error_clear()
         try check(git_worktree_prune_options_init(
@@ -573,6 +571,8 @@ extension Repository {
     }
 
     private func worktreeHeadOID(name: String, worktree: OpaquePointer?) throws -> String? {
+        let restoreThreadPolicy = includePolicy.map { ConfigIncludePolicyBox($0).setForCurrentThread() }
+        defer { restoreThreadPolicy?() }
         var linkedRepo: OpaquePointer?
         git_error_clear()
         let rc = git_repository_open_from_worktree(&linkedRepo, worktree)
