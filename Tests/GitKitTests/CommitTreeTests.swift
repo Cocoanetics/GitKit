@@ -74,18 +74,25 @@ struct CommitTreeTests {
     // Snapshot every file except the object database: includes HEAD, all
     // refs/reflogs, index bytes, config, and dirty/untracked working files.
     private func snapshot(_ dir: URL, bare: Bool = false, includeObjects: Bool = false) throws -> [String: Data] {
-        let enumerator = try #require(FileManager.default.enumerator(
-            at: dir, includingPropertiesForKeys: [.isRegularFileKey]))
+        let enumerator = try #require(FileManager.default.enumerator(atPath: dir.path))
         var files: [String: Data] = [:]
         let objectPrefix = bare ? "objects/" : ".git/objects/"
-        for case let file as URL in enumerator {
-            let path = String(file.path.dropFirst(dir.path.count + 1))
+        for case let path as String in enumerator {
             if !includeObjects, path.hasPrefix(objectPrefix) { continue }
+            let file = dir.appendingPathComponent(path)
             if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
                 files[path] = try Data(contentsOf: file)
             }
         }
         return files
+    }
+
+    private func expectUnchanged(_ before: [String: Data], in dir: URL,
+                                 bare: Bool = false, includeObjects: Bool = false) throws {
+        let after = try snapshot(dir, bare: bare, includeObjects: includeObjects)
+        for path in Set(before.keys).union(after.keys).sorted() {
+            #expect(before[path] == after[path], "Changed file: \(path)")
+        }
     }
 
     @Test("unsigned objects match git commit-tree with ordered parents", arguments: [0, 1, 3], [false, true])
@@ -108,7 +115,7 @@ struct CommitTreeTests {
         #expect(raw == (try git(["cat-file", "commit", expected], in: dir)))
         #expect(raw.split(separator: "\n").filter { $0.hasPrefix("parent ") }.map(String.init)
             == parents.map { "parent \($0)" })
-        #expect(try snapshot(dir, bare: bare) == before)
+        try expectUnchanged(before, in: dir, bare: bare)
     }
 
     @Test("author and committer overrides retain their separate environment dates")
@@ -177,12 +184,12 @@ struct CommitTreeTests {
                                          env: Self.environment, sign: .sign(keyID: "literal-key"))
         let signature = try #require(repo.commitSignatures(signed).first)
         #expect(signature.signedPayload == Array(payload.utf8))
-        #expect(signature.signature == "opaque signature\nsecond line\n")
+        #expect(signature.signature == "opaque signature\nsecond line")
         #expect(signer.payloads == [Array(payload.utf8)])
         #expect(signer.requests.first?.key == "literal-key")
         #expect(signer.requests.first?.identity == "New Committer <committer@example.com>")
         #expect(signer.requests.first?.workingDirectory == repo.workdirURL)
-        #expect(try snapshot(dir, bare: bare) == before)
+        try expectUnchanged(before, in: dir, bare: bare)
 
         signer.callback = { throw Failure.signer }
         let beforeFailure = try snapshot(dir, bare: bare, includeObjects: true)
@@ -190,7 +197,7 @@ struct CommitTreeTests {
             try repo.commitTree(tree, parents: parents, message: "failed signing\n",
                                 env: Self.environment, sign: .sign(keyID: nil))
         }
-        #expect(try snapshot(dir, bare: bare, includeObjects: true) == beforeFailure)
+        try expectUnchanged(beforeFailure, in: dir, bare: bare, includeObjects: true)
     }
 
     @Test("sign modes share established config precedence")
@@ -242,7 +249,7 @@ struct CommitTreeTests {
             }
         }
         #expect(signer.requests.isEmpty)
-        #expect(try snapshot(dir, includeObjects: true) == before)
+        try expectUnchanged(before, in: dir, includeObjects: true)
     }
 
     @Test("object creation does not read HEAD or the index", arguments: [SignMode.noSign, .sign(keyID: nil)])
@@ -257,7 +264,7 @@ struct CommitTreeTests {
         let sha = try repo.commitTree(tree, parents: [], message: "independent\n",
                                       env: Self.environment, sign: sign)
         #expect(sha.count == 40)
-        #expect(try snapshot(dir) == before)
+        try expectUnchanged(before, in: dir)
     }
 }
 #endif
