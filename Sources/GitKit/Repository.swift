@@ -526,7 +526,11 @@ public final class Repository {
         _ strings: [String],
         _ body: (inout [UnsafeMutablePointer<CChar>?]) throws -> T
     ) rethrows -> T {
+        #if os(Windows)
+        var copies: [UnsafeMutablePointer<CChar>?] = strings.map { _strdup($0) }
+        #else
         var copies: [UnsafeMutablePointer<CChar>?] = strings.map { strdup($0) }
+        #endif
         defer { for c in copies { free(c) } }
         return try body(&copies)
     }
