@@ -291,7 +291,11 @@ extension Repository {
     /// This wraps libgit2's linked-worktree list, so the primary worktree is
     /// not included.
     public func linkedWorktreeList() throws -> [WorktreeInfo] {
-        let names = try linkedWorktreeNames()
+        try linkedWorktreeList(names: linkedWorktreeNames())
+    }
+
+    // Consume a snapshot separately so disappearance after enumeration is testable.
+    func linkedWorktreeList(names: [String]) throws -> [WorktreeInfo] {
         var result: [WorktreeInfo] = []
         result.reserveCapacity(names.count)
         for name in names {
@@ -340,8 +344,12 @@ extension Repository {
     /// - Returns: the names of the worktrees that were pruned.
     @discardableResult
     public func worktreePrune() throws -> [String] {
+        try worktreePrune(names: linkedWorktreeNames())
+    }
+
+    func worktreePrune(names: [String]) throws -> [String] {
         var pruned: [String] = []
-        for name in try linkedWorktreeNames() {
+        for name in names {
             try Task.checkCancellation()
 
             var worktree: OpaquePointer?

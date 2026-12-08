@@ -5,6 +5,7 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
+import CGitKit
 @testable import GitKit
 
 @Suite("Repository worktrees")
@@ -405,6 +406,72 @@ struct RepositoryWorktreeTests {
 
         try repo.worktreeRemove(name: info.name, force: true)
         #expect(!FileManager.default.fileExists(atPath: worktree.path))
+    }
+}
+extension RepositoryWorktreeTests {
+
+    @Test("a corrupt linked HEAD retains the primary, healthy siblings and broken entry")
+    func listSurvivesCorruptLinkedHEAD() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        let head = try repo.resolveOID("HEAD")
+        for name in ["a", "b"] {
+            try repo.worktreeAdd(path: dir.appendingPathComponent(name), branch: name)
+        }
+        try "not a ref".write(to: dir.appendingPathComponent(".git/worktrees/b/HEAD"),
+                              atomically: true, encoding: .utf8)
+
+        let all = try repo.worktreeList()
+        #expect(all.count == 3)
+        #expect(all.first?.head == head)
+        for entries in [all, try repo.linkedWorktreeList()] {
+            #expect(entries.first { $0.name == "a" }?.head == head)
+            let broken = try #require(entries.first { $0.name == "b" })
+            #expect(broken.head == nil)
+            #expect(canonicalPath(broken.path) == canonicalPath(dir.appendingPathComponent("b")))
+        }
+    }
+
+    @Test("listing and pruning skip only an entry that vanished after enumeration", arguments: [false, true])
+    func listedWorktreeDisappears(prune: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        for name in ["a", "b", "c"] {
+            try repo.worktreeAdd(path: dir.appendingPathComponent(name), branch: name)
+        }
+        let names = try repo.linkedWorktreeList().map(\.name).sorted()
+        #expect(names == ["a", "b", "c"])
+        // The very snapshot the production loop consumes, with no scheduler race.
+        try FileManager.default.removeItem(at: dir.appendingPathComponent(".git/worktrees/b"))
+        if prune {
+            try FileManager.default.removeItem(at: dir.appendingPathComponent("c"))
+            #expect(try repo.worktreePrune(names: names) == ["c"])
+            #expect(try repo.linkedWorktreeList().map(\.name) == ["a"])
+        } else {
+            #expect(try repo.linkedWorktreeList(names: names).map(\.name) == ["a", "c"])
+        }
+    }
+
+    @Test("a lookup failure reports its own name, never a seeded sibling error", arguments: [false, true])
+    func lookupErrorIsFresh(incomplete: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let repo = try Repository.open(at: dir)
+        if incomplete {
+            try FileManager.default.createDirectory(
+                at: dir.appendingPathComponent(".git/worktrees/broken"), withIntermediateDirectories: true)
+        }
+        git_error_set_str(Int32(GIT_ERROR_OS.rawValue), "unrelated sibling shallow stat")
+        defer { git_error_clear() }
+        let error = #expect(throws: Libgit2Error.self) {
+            try repo.worktreeRemove(name: "broken")
+        }
+        #expect(error?.code == (incomplete ? -1 : GIT_ENOTFOUND.rawValue))
+        #expect(error?.message.contains("broken") == true)
+        #expect(error?.message.contains("lookup") == true)
+        #expect(error?.message.contains("unrelated") == false)
     }
 }
 #endif
