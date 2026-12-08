@@ -190,14 +190,9 @@ extension Repository {
         let config = try SigningConfig.resolve(sign, repository: self)
         var oid = git_oid()
         var parents = parents
-        if config == nil, transform == nil {
-            _ = try parents.withUnsafeMutableBufferPointer { parents in
-                try check(git_commit_create(&oid, repo, updateRef, author, committer,
-                                            encoding, message, tree, parents.count, parents.baseAddress))
-            }
-            return oid
-        }
-
+        // Always use the buffer writer, including with a nil signature:
+        // the pinned git_commit_create can discard object-storage errors.
+        // git_commit_create_with_signature propagates those write failures.
         let selectedSigner = config != nil ? (signer ?? GitSigning.defaultSigner()) : nil
         if let config, selectedSigner == nil { throw SigningError.noSigner(config.format) }
         let reference = try commitReference(updateRef, parents: parents)
