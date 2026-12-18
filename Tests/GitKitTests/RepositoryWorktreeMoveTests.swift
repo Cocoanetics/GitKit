@@ -10,6 +10,8 @@ struct RepositoryWorktreeMoveTests {
     private func makeRepo() throws -> URL {
         let dir = try fixtures.directory("WorktreeMove-\(UUID().uuidString)")
         let repo = try Repository.initialize(at: dir)
+        try repo.configSet("user.name", "Test")
+        try repo.configSet("user.email", "test@example.com")
         try Data("initial\n".utf8).write(to: dir.appendingPathComponent("file.txt"))
         try repo.add(paths: ["file.txt"])
         _ = try repo.commitDetailed(message: "initial", author: Signature(name: "Test", email: "test@example.com"),
