@@ -468,7 +468,7 @@ extension Repository {
         try check(rc)
     }
 
-    private func lookupWorktree(name: String, allowMissing: Bool = false) throws -> OpaquePointer? {
+    func lookupWorktree(name: String, allowMissing: Bool = false) throws -> OpaquePointer? {
         var worktree: OpaquePointer?
         git_error_clear()
         let rc = git_worktree_lookup(&worktree, repo, name)
@@ -536,7 +536,7 @@ extension Repository {
         return try repositoryHeadOID(in: primaryRepo)
     }
 
-    private func repositoryCommonDir() throws -> URL {
+    func repositoryCommonDir() throws -> URL {
         guard let commonDirC = git_repository_commondir(repo) else {
             throw Libgit2Error(code: -1, klass: 0,
                 message: "repository has no common directory")
@@ -601,7 +601,7 @@ extension Repository {
         return formatOID(oid)
     }
 
-    private func ensureWorktreeUnlocked(
+    func ensureWorktreeUnlocked(
         _ worktree: OpaquePointer?,
         name: String
     ) throws {
@@ -639,7 +639,7 @@ extension Repository {
         }
     }
 
-    private func checkedOutSubmodule(in repository: Repository) throws -> String? {
+    func checkedOutSubmodule(in repository: Repository) throws -> String? {
         let payload = WorktreeSubmoduleScanPayload()
         let rc = git_submodule_foreach(
             repository.repo,

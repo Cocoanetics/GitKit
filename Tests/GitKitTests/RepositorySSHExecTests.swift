@@ -107,7 +107,7 @@ struct RepositorySSHExecTests {
         try SSHTransportTestLock.shared.withLock {
             let bare = try makeBareSource()
             let pidLog = tmp("ssh-pids")
-            FileManager.default.createFile(atPath: pidLog.path, contents: nil)
+            try Data().write(to: pidLog)
             let script = try makeFakeSSHScript(pidLog: pidLog)
 
             let dest = tmp("SSHExecDest")

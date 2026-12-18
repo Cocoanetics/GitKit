@@ -107,6 +107,50 @@ struct RepositoryWorktreeTests {
         #expect(try repo.worktreeList().count == 1)
     }
 
+    @Test("move preserves dirty files, index, branch and git registration")
+    func moveRoundTrip() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let source = dir.appendingPathComponent("../old-tree").standardizedFileURL
+        let target = dir.appendingPathComponent("../new/tree-01").standardizedFileURL
+        defer { try? FileManager.default.removeItem(at: source) }
+        defer { try? FileManager.default.removeItem(at: target.deletingLastPathComponent()) }
+        let repo = try Repository.open(at: dir)
+        try repo.worktreeAdd(path: source, branch: "moving")
+        try Data("staged".utf8).write(to: source.appendingPathComponent("a.txt"))
+        try Repository.open(at: source).add(paths: ["a.txt"])
+        try Data("untracked".utf8).write(to: source.appendingPathComponent("saved.txt"))
+        let before = try runGit(["status", "--porcelain"], in: source)
+        try repo.worktreeMove(name: source.lastPathComponent, to: target)
+        #expect(!FileManager.default.fileExists(atPath: source.path))
+        #expect(try runGit(["status", "--porcelain"], in: target) == before)
+        #expect(try Repository.open(at: target).currentBranch() == "moving")
+        let moved = try #require(repo.linkedWorktreeList().first)
+        #expect(canonicalPath(moved.path) == canonicalPath(target))
+        #expect(try runGit(["worktree", "list", "--porcelain"], in: dir).contains(canonicalPath(target)))
+        try repo.worktreeMove(name: source.lastPathComponent, to: source)
+        #expect(try runGit(["status", "--porcelain"], in: source) == before)
+    }
+
+    @Test("move refuses locked slots and existing destinations")
+    func moveRefusesUnsafeTargets() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepo()
+        let source = siblingWorktree(of: dir)
+        let target = siblingWorktree(of: dir)
+        defer { try? FileManager.default.removeItem(at: source) }
+        defer { try? FileManager.default.removeItem(at: target) }
+        let repo = try Repository.open(at: dir)
+        try repo.worktreeAdd(path: source, branch: "moving")
+        try runGit(["worktree", "lock", source.path], in: dir)
+        #expect(throws: (any Error).self) { try repo.worktreeMove(name: source.lastPathComponent, to: target) }
+        try runGit(["worktree", "unlock", source.path], in: dir)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        #expect(throws: (any Error).self) { try repo.worktreeMove(name: source.lastPathComponent, to: target) }
+        #expect(FileManager.default.fileExists(atPath: source.path))
+        #expect(try Repository.open(at: source).currentBranch() == "moving")
+    }
+
     @Test("list reports primary first when opened from linked worktree")
     func listFromLinkedWorktreeReportsPrimaryFirst() throws {
         defer { fixtures.removeAll() }

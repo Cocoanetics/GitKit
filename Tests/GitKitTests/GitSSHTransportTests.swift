@@ -431,7 +431,7 @@ struct GitSSHTransportTests {
             // RepositorySSHExecTests, and confirm it — not the provider —
             // carried this second fetch.
             let pidLog = tmp("ssh-pids")
-            FileManager.default.createFile(atPath: pidLog.path, contents: nil)
+            try Data().write(to: pidLog)
             let script = try makeFakeSSHScript(pidLog: pidLog)
 
             let dest2 = tmp("GitSSHUnregisterDest2")
