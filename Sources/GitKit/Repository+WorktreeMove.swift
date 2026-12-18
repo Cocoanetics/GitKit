@@ -26,7 +26,7 @@ extension Repository {
             throw Libgit2Error(code: -1, klass: 0,
                 message: "worktree destination already exists or is invalid: '\(target.path)'")
         }
-        let linked = try Repository.open(at: source)
+        let linked = try Repository.open(at: source, includePolicy: includePolicy)
         if let submodule = try checkedOutSubmodule(in: linked) {
             throw Libgit2Error(code: -1, klass: 0, message: "worktree '\(name)' contains submodule '\(submodule)'")
         }
@@ -39,7 +39,6 @@ extension Repository {
         let gitFile = source.appendingPathComponent(".git")
         let originalGitFile = try Data(contentsOf: gitFile)
         let backlink = admin.appendingPathComponent("gitdir")
-        let originalBacklink = try Data(contentsOf: backlink)
         try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let canonicalTarget = target.deletingLastPathComponent().resolvingSymlinksInPath()
             .appendingPathComponent(target.lastPathComponent).standardizedFileURL
@@ -47,17 +46,29 @@ extension Repository {
             throw Libgit2Error(code: -1, klass: 0, message: "cannot move a worktree into itself")
         }
         try fm.moveItem(at: source, to: canonicalTarget)
+        var gitFileUpdated = false
         do {
             try Data("gitdir: \(admin.path)\n".utf8)
                 .write(to: canonicalTarget.appendingPathComponent(".git"), options: .atomic)
+            gitFileUpdated = true
             try Data((canonicalTarget.appendingPathComponent(".git").path + "\n").utf8)
                 .write(to: backlink, options: .atomic)
         } catch {
-            // Restore registration before putting the unchanged checkout back.
-            // A failed rollback is surfaced; its surviving files are retained.
-            try originalBacklink.write(to: backlink, options: .atomic)
-            try originalGitFile.write(to: canonicalTarget.appendingPathComponent(".git"), options: .atomic)
-            try fm.moveItem(at: canonicalTarget, to: source)
+            // The backlink is written atomically, last: a failed write leaves
+            // it unchanged. Attempt every remaining rollback step independently.
+            var rollbackErrors: [String] = []
+            if gitFileUpdated {
+                do {
+                    try originalGitFile.write(to: canonicalTarget.appendingPathComponent(".git"), options: .atomic)
+                } catch { rollbackErrors.append("restore .git: \(error)") }
+            }
+            do { try fm.moveItem(at: canonicalTarget, to: source) }
+            catch { rollbackErrors.append("restore checkout: \(error)") }
+            if !rollbackErrors.isEmpty {
+                let details = rollbackErrors.joined(separator: "; ")
+                throw Libgit2Error(code: -1, klass: 0,
+                    message: "worktree move failed: \(error); rollback failed: \(details)")
+            }
             throw error
         }
     }
