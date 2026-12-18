@@ -22,7 +22,7 @@
  *
  * The tag auto-following probe in update_one_tip() claims every tag
  * before the refspec being applied gets a look, so an explicit
- * `refs/tags/v1:refs/custom/x` (or `+refs/tags/*:refs/tags/*`) was never
+ * `refs/tags/v1:refs/custom/x` (or a wildcard tag-to-tag refspec) was never
  * applied. The probe now gives way when that refspec maps the tag itself.
  *
  * git_remote_prune() keeps a remote-tracking ref when it finds the
