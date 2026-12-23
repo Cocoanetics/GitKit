@@ -239,7 +239,9 @@ var linkerSettings: [LinkerSetting] = []
         .define("GIT_SECURE_TRANSPORT", to: "1"),
         .define("GIT_SHA1_COMMON_CRYPTO", to: "1"),
         .define("GIT_SHA256_COMMON_CRYPTO", to: "1"),
-        .define("CRYPT_COMMONCRYPTO"),
+        // Empty, exactly as transports/auth_ntlm.h re-defines it for
+        // GIT_SECURE_TRANSPORT; a bare -D (value 1) differs ⇒ -Wmacro-redefined.
+        .define("CRYPT_COMMONCRYPTO", to: ""),
         .define("GIT_USE_STAT_MTIMESPEC", to: "1"),
         .define("GIT_USE_ICONV", to: "1"),
     ]
@@ -304,7 +306,9 @@ var linkerSettings: [LinkerSetting] = []
         .define("SHA1DC_NO_STANDARD_INCLUDES", to: "1"),
         .define("SHA1DC_CUSTOM_INCLUDE_SHA1_C", to: "\"git2_util.h\""),
         .define("SHA1DC_CUSTOM_INCLUDE_UBC_CHECK_C", to: "\"git2_util.h\""),
-        .define("CRYPT_OPENSSL", .when(platforms: [.linux, .android])),
+        // Empty, matching auth_ntlm.h's own GIT_OPENSSL definition (see the
+        // CRYPT_COMMONCRYPTO note above).
+        .define("CRYPT_OPENSSL", to: "", .when(platforms: [.linux, .android])),
         .define("CRYPT_OPENSSL_DYNAMIC", .when(platforms: [.linux, .android])),
         .define("OPENSSL_API_COMPAT", to: "0x10100000L", .when(platforms: [.linux, .android])),
         .define("GIT_USE_STAT_MTIM", to: "1"),
