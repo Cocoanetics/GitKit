@@ -6,7 +6,6 @@
 #if os(macOS) || os(Linux)
 import Foundation
 import Testing
-import CGitKit
 @testable import GitKit
 
 @Suite("Repository.add")
@@ -63,6 +62,8 @@ struct RepositoryAddTests {
         #expect(staged == ["a.txt", "b.txt"])
     }
 
+    // Behavior coverage: this also passes with the original add_all implementation.
+    // The unstaged-deletion incident in #151 remains unreproduced.
     @Test("add with empty paths commits moved, removed and modified files")
     func addEverythingAfterMoveAndRemoval() throws {
         defer { fixtures.removeAll() }
@@ -96,35 +97,6 @@ struct RepositoryAddTests {
         #expect(try runGit(["show", "\(commit.sha):modified.txt"], in: dir) == "after\n")
         #expect(try runGit(["show", "\(commit.sha):skills/missioncontrol/references/mc-cli.md"],
                            in: dir) == "CLI reference\n")
-    }
-
-    @Test("stage-all reconciles deletions before the additive pass")
-    func stageAllReconcilesDeletions() throws {
-        defer { fixtures.removeAll() }
-        let dir = try makeRepo()
-        let oldPath = dir.appendingPathComponent("old.txt")
-        try Data("old\n".utf8).write(to: oldPath)
-        try runGit(["add", "old.txt"], in: dir)
-        try runGit(["-c", "commit.gpgsign=false", "commit", "-qm", "initial"], in: dir)
-        try FileManager.default.removeItem(at: oldPath)
-        try Data("new\n".utf8).write(to: dir.appendingPathComponent("new.txt"))
-
-        let repo = try Repository.open(at: dir)
-        var index: OpaquePointer?
-        try check(git_repository_index(&index, repo.repo))
-        defer { git_index_free(index) }
-        // Model an additive pass that only adds new files. The tracked
-        // update must already have removed the missing entry at this point.
-        try Repository.stageAll(index) { index in
-            #expect(git_index_get_bypath(index, "old.txt", 0) == nil)
-            return git_index_add_bypath(index, "new.txt")
-        }
-        try check(git_index_write(index))
-        let commit = try repo.commitDetailed(
-            message: "replace old file", author: nil, allowEmpty: false, sign: .noSign)
-
-        #expect(try runGit(["status", "--porcelain"], in: dir).isEmpty)
-        #expect(try runGit(["ls-tree", "-r", "--name-only", commit.sha], in: dir) == "new.txt\n")
     }
 
     @Test("add with explicit pathspec stages only that path")

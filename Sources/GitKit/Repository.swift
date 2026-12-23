@@ -320,7 +320,7 @@ public final class Repository {
         defer { git_index_free(index) }
 
         if paths.isEmpty {
-            try Self.stageAll(index)
+            try check(git_index_add_all(index, nil, 0, nil, nil))
         } else {
             // Use `git_index_add_bypath` per path rather than
             // `git_index_add_all` with a pathspec — `add_all`
@@ -335,17 +335,6 @@ public final class Repository {
             }
         }
         try check(git_index_write(index))
-    }
-
-    /// Reconcile tracked changes explicitly before discovering new files.
-    /// The additive pass is injectable so deletion staging can be tested
-    /// independently of whether libgit2's add-all also removes entries.
-    static func stageAll(
-        _ index: OpaquePointer?,
-        addAll: (OpaquePointer?) -> Int32 = { git_index_add_all($0, nil, 0, nil, nil) }
-    ) throws {
-        try check(git_index_update_all(index, nil, nil, nil))
-        try check(addAll(index))
     }
 
     /// Commit exactly what's staged in the index onto HEAD and return the
