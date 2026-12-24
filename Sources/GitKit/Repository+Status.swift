@@ -94,6 +94,9 @@ public struct StatusReport: Sendable {
     /// Every changed path libgit2 reported — staged, unstaged,
     /// untracked and conflicted alike; ignored files are excluded.
     public let entries: [StatusEntry]
+    /// Whether the formats escape a path's bytes above 0x7f — the
+    /// repository's `core.quotePath`.
+    let quotePath: Bool
 
     /// Entries with index-side changes (conflicts excluded) — real
     /// git's "Changes to be committed" section.
@@ -192,7 +195,7 @@ extension Repository {
         return StatusReport(
             branchName: branchName, isUnborn: isUnborn,
             upstreamRef: upstreamRef, ahead: ahead, behind: behind,
-            entries: entries)
+            entries: entries, quotePath: try quotesPaths())
     }
 
     private func upstreamShorthand(repo: OpaquePointer?, branch: String) throws -> String? {
@@ -292,8 +295,18 @@ extension StatusReport {
         return parts
     }
 
+    /// A path as git's status writes it: in double quotes with C escapes
+    /// when it holds a special character, and with `quoteSpaces` (the
+    /// short format) also when it holds a space.
+    private func quoted(_ path: String, quoteSpaces: Bool = false) -> String {
+        Repository.quotedPath(Array(path.utf8), quotePath: quotePath, quoteSpaces: quoteSpaces)
+    }
+
     /// Real-git's `--short` / `--porcelain` format: `XY <path>` per
-    /// entry, `XY <old path> -> <path>` for a rename. With
+    /// entry, `XY <old path> -> <path>` for a rename. As in git, a path
+    /// with a space or a special character (by default also a non-ASCII
+    /// one, see `core.quotePath`) is in double quotes, with C escapes, so
+    /// that every entry stays on one line. With
     /// `branchHeader: true`, prepend a `## <branch>` line
     /// (with `...<upstream> [ahead N, behind M]` when an upstream
     /// is configured).
@@ -328,8 +341,8 @@ extension StatusReport {
                 x = e.indexState.letter
                 y = e.workdirState.letter
             }
-            let source = e.oldPath.map { "\($0) -> " } ?? ""
-            out += "\(x)\(y) \(source)\(e.path)\n"
+            let source = e.oldPath.map { quoted($0, quoteSpaces: true) + " -> " } ?? ""
+            out += "\(x)\(y) \(source)\(quoted(e.path, quoteSpaces: true))\n"
         }
         return out
     }
@@ -338,13 +351,14 @@ extension StatusReport {
     /// and the path (both paths for a rename).
     private func changeLine(_ kind: StatusEntry.ChangeKind, _ entry: StatusEntry) -> String {
         let label = "\(kind.verboseLabel):".padding(toLength: 12, withPad: " ", startingAt: 0)
-        guard kind == .renamed, let oldPath = entry.oldPath else { return label + entry.path }
-        return "\(label)\(oldPath) -> \(entry.path)"
+        guard kind == .renamed, let oldPath = entry.oldPath else { return label + quoted(entry.path) }
+        return "\(label)\(quoted(oldPath)) -> \(quoted(entry.path))"
     }
 
     /// Real-git's verbose `git status` format, including branch line,
     /// per-section headers + hint blocks, and the closing `nothing to
-    /// commit` line when applicable.
+    /// commit` line when applicable. Paths are quoted as in
+    /// ``shortFormat(branchHeader:)``, but not for a space alone.
     public func verboseFormat(palette: ColorPalette = .disabled) -> String {
         var out = "On branch \(palette.branch(branchName ?? "HEAD"))\n"
         if isUnborn {
@@ -403,7 +417,7 @@ extension StatusReport {
             out += "Unmerged paths:\n"
             out += "  (use \"git add <file>...\" to mark resolution)\n"
             for e in conflicts {
-                out += "\t\(palette.unstaged("both modified:   \(e.path)"))\n"
+                out += "\t\(palette.unstaged("both modified:   \(quoted(e.path))"))\n"
             }
             out += "\n"
         }
@@ -412,7 +426,7 @@ extension StatusReport {
             out += "Untracked files:\n"
             out += "  (use \"git add <file>...\" to include in what will be committed)\n"
             for e in untracked {
-                out += "\t\(palette.unstaged(e.path))\n"
+                out += "\t\(palette.unstaged(quoted(e.path)))\n"
             }
             out += "\n"
         }

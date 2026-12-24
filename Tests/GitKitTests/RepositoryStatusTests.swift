@@ -290,6 +290,84 @@ struct RepositoryStatusTests {
             """)
     }
 
+    // MARK: Quoted paths
+
+    @Test("a rename's old path is quoted when only that one needs it", arguments: [
+        ("draft\nextra.txt", #""draft\nextra.txt""#),
+        ("draft\textra.txt", #""draft\textra.txt""#),
+        ("draft\"extra.txt", #""draft\"extra.txt""#),
+        ("draft\\extra.txt", #""draft\\extra.txt""#)
+    ])
+    func quotedOldPath(name: String, quoted: String) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try runGit(["mv", "draft.txt", name], in: dir)
+        try runGit(["commit", "-m", "rename"], in: dir)
+        try FileManager.default.moveItem(
+            at: dir.appendingPathComponent(name), to: dir.appendingPathComponent("final.txt"))
+
+        // The expected lines are what git 2.54 prints, as for the moves above.
+        let unstaged = try Repository.open(at: dir).status()
+        #expect(unstaged.entries.map(\.oldPath) == [name])
+        #expect(unstaged.shortFormat() == " R \(quoted) -> final.txt\n")
+        #expect(unstaged.verboseFormat().contains("\trenamed:    \(quoted) -> final.txt\n"))
+
+        try runGit(["add", "-A"], in: dir)
+        let staged = try Repository.open(at: dir).status()
+        #expect(staged.shortFormat() == "R  \(quoted) -> final.txt\n")
+        #expect(staged.verboseFormat().contains("\trenamed:    \(quoted) -> final.txt\n"))
+    }
+
+    @Test("both formats quote every path as git does, following core.quotePath", arguments: [true, false])
+    func quotedPathsParity(quotePath: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try runGit(["config", "core.quotePath", "\(quotePath)"], in: dir)
+        // Contents that differ, so that each file is the source of its own rename only.
+        for name in ["a -> b.txt", "c\u{fc}.txt", "d\te.txt"] {
+            try Data((1...40).map { "\(name) \($0)\n" }.joined().utf8).write(to: dir.appendingPathComponent(name))
+        }
+        try runGit(["add", "."], in: dir)
+        try runGit(["commit", "-m", "names"], in: dir)
+
+        // A space alone is quoted in the short format only, where it keeps ` -> ` unambiguous.
+        try runGit(["mv", "a -> b.txt", "a.txt"], in: dir)
+        try runGit(["mv", "c\u{fc}.txt", "c \u{fc}\\.txt"], in: dir)
+        try Data("edited\n".utf8).write(to: dir.appendingPathComponent("d\te.txt"))
+        try Data("new\n".utf8).write(to: dir.appendingPathComponent("e\"f\".txt"))
+        try runGit(["add", "e\"f\".txt"], in: dir)
+        try Data("untracked\n".utf8).write(to: dir.appendingPathComponent("x y.txt"))
+        try Data("untracked\n".utf8).write(to: dir.appendingPathComponent("z\n.txt"))
+
+        let report = try Repository.open(at: dir).status()
+        #expect(report.entries.count == 6)
+        let short = try runGit(["status", "--porcelain"], in: dir)
+        #expect(report.shortFormat() == short)
+        let long = try runGit(["-c", "advice.statusHints=true", "status"], in: dir)
+        #expect(report.verboseFormat() == long)
+    }
+
+    @Test("both formats quote a conflicted path")
+    func quotedConflict() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try runGit(["mv", "draft.txt", "draft\textra.txt"], in: dir)
+        try runGit(["commit", "-m", "rename"], in: dir)
+        let draft = dir.appendingPathComponent("draft\textra.txt")
+        try runGit(["checkout", "-b", "feat"], in: dir)
+        try Data("feat\n".utf8).write(to: draft)
+        try runGit(["commit", "-am", "feat"], in: dir)
+        try runGit(["checkout", "main"], in: dir)
+        try Data("main\n".utf8).write(to: draft)
+        try runGit(["commit", "-am", "main"], in: dir)
+        #expect(throws: Failure.self) { try runGit(["merge", "feat"], in: dir) }
+
+        let report = try Repository.open(at: dir).status()
+        #expect(report.conflictedEntries.map(\.path) == ["draft\textra.txt"])
+        #expect(report.shortFormat() == "UU \"draft\\textra.txt\"\n")
+        #expect(report.verboseFormat().contains("\tboth modified:   \"draft\\textra.txt\"\n"))
+    }
+
     @Test("conflicted entries surface as isConflicted")
     func conflictedEntry() throws {
         defer { fixtures.removeAll() }
