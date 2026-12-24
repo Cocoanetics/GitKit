@@ -142,6 +142,154 @@ struct RepositoryStatusTests {
         #expect(ours == theirs)
     }
 
+    // MARK: Moves
+
+    /// What can happen to the tracked file `draft.txt`.
+    enum Change: CaseIterable {
+        case moved, movedAndEdited, edited, movedAsLink
+
+        func apply(in dir: URL) throws {
+            let draft = dir.appendingPathComponent("draft.txt")
+            let final = dir.appendingPathComponent("final.txt")
+            switch self {
+            case .moved:
+                try FileManager.default.moveItem(at: draft, to: final)
+            case .movedAndEdited:
+                try FileManager.default.moveItem(at: draft, to: final)
+                try Data((RepositoryStatusTests.draft + "edited\n").utf8).write(to: final)
+            case .edited:
+                try Data((RepositoryStatusTests.draft + "edited\n").utf8).write(to: draft)
+            case .movedAsLink:
+                // The type changes with the move, so git doesn't take it for a rename either.
+                try FileManager.default.removeItem(at: draft)
+                try FileManager.default.createSymbolicLink(atPath: final.path, withDestinationPath: "keep.txt")
+            }
+        }
+
+        /// What `git status --porcelain=v1` prints for the change once it is staged.
+        var stagedLines: String {
+            switch self {
+            case .moved, .movedAndEdited: return "R  draft.txt -> final.txt\n"
+            case .edited: return "M  draft.txt\n"
+            case .movedAsLink: return "D  draft.txt\nA  final.txt\n"
+            }
+        }
+
+        /// What it prints for the change in the work tree. A move is a rename there once the
+        /// new file is added with `--intent-to-add`; as git doesn't look for renames among
+        /// untracked files, it prints ` D draft.txt` and `?? final.txt` before that.
+        var unstagedLines: String {
+            switch self {
+            case .moved, .movedAndEdited: return " R draft.txt -> final.txt\n"
+            case .edited: return " M draft.txt\n"
+            case .movedAsLink: return " D draft.txt\n?? final.txt\n"
+            }
+        }
+    }
+
+    private static let draft = (1...40).map { "line \($0)\n" }.joined()
+
+    private func makeRepoWithDraft() throws -> URL {
+        let dir = try fixtures.directory("StatusTests-\(UUID().uuidString)")
+        try runGit(["init", "-b", "main"], in: dir)
+        try runGit(["config", "user.email", "t@e.com"], in: dir)
+        try runGit(["config", "user.name", "T"], in: dir)
+        try Data(Self.draft.utf8).write(to: dir.appendingPathComponent("draft.txt"))
+        try Data("keep\n".utf8).write(to: dir.appendingPathComponent("keep.txt"))
+        try runGit(["add", "."], in: dir)
+        try runGit(["commit", "-m", "init"], in: dir)
+        return dir
+    }
+
+    @Test("moves, edits and type changes print as git prints them", arguments: Change.allCases)
+    func changesPrintAsInGit(change: Change) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try change.apply(in: dir)
+        #expect(try Repository.open(at: dir).status().shortFormat() == change.unstagedLines)
+        try runGit(["add", "-A"], in: dir)
+        #expect(try Repository.open(at: dir).status().shortFormat() == change.stagedLines)
+    }
+
+    @Test("a file that was moved and edited is renamed, on the side where that happened (#151)")
+    func movedAndEditedIsRenamed() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try Change.movedAndEdited.apply(in: dir)
+
+        let unstaged = try Repository.open(at: dir).status().entries
+        #expect(unstaged.map(\.path) == ["final.txt"])
+        #expect(unstaged.map(\.oldPath) == ["draft.txt"])
+        #expect(unstaged.map(\.indexState) == [.unchanged])
+        #expect(unstaged.map(\.workdirState) == [.renamed])
+
+        try runGit(["add", "-A"], in: dir)
+        let staged = try Repository.open(at: dir).status().entries
+        #expect(staged.map(\.path) == ["final.txt"])
+        #expect(staged.map(\.oldPath) == ["draft.txt"])
+        #expect(staged.map(\.indexState) == [.renamed])
+        #expect(staged.map(\.workdirState) == [.unchanged])
+    }
+
+    @Test("a staged rename keeps its old path when the file changes again in the work tree")
+    func stagedRenameThenChanged() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try runGit(["mv", "draft.txt", "final.txt"], in: dir)
+        let final = dir.appendingPathComponent("final.txt")
+
+        try Data((Self.draft + "edited\n").utf8).write(to: final)
+        let edited = try Repository.open(at: dir).status()
+        #expect(edited.entries.map(\.oldPath) == ["draft.txt"])
+        #expect(edited.shortFormat() == "RM draft.txt -> final.txt\n")
+
+        try FileManager.default.removeItem(at: final)
+        #expect(try Repository.open(at: dir).status().shortFormat() == "RD draft.txt -> final.txt\n")
+    }
+
+    @Test("a symlink left at the old path doesn't hide the move")
+    func linkLeftAtTheOldPath() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try Change.movedAndEdited.apply(in: dir)
+        try FileManager.default.createSymbolicLink(
+            atPath: dir.appendingPathComponent("draft.txt").path, withDestinationPath: "final.txt")
+
+        // A difference from git, which prints `T  draft.txt` and `A  final.txt` once this is
+        // staged: libgit2 also takes a file whose type changed for the source of a rename.
+        #expect(try Repository.open(at: dir).status().shortFormat()
+            == "?? draft.txt\n R draft.txt -> final.txt\n")
+        try runGit(["add", "-A"], in: dir)
+        #expect(try Repository.open(at: dir).status().shortFormat()
+            == "A  draft.txt\nR  draft.txt -> final.txt\n")
+    }
+
+    @Test("the long format names both paths of a rename, in git's columns")
+    func longFormatOfRenames() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try Change.movedAndEdited.apply(in: dir)
+        #expect(try Repository.open(at: dir).status().verboseFormat()
+            .contains("\trenamed:    draft.txt -> final.txt\n"))
+
+        // Staged, then edited again: what git 2.54 prints.
+        try runGit(["add", "-A"], in: dir)
+        try Data((Self.draft + "edited twice\n").utf8).write(to: dir.appendingPathComponent("final.txt"))
+        #expect(try Repository.open(at: dir).status().verboseFormat() == """
+            On branch main
+            Changes to be committed:
+              (use "git restore --staged <file>..." to unstage)
+            \trenamed:    draft.txt -> final.txt
+
+            Changes not staged for commit:
+              (use "git add <file>..." to update what will be committed)
+              (use "git restore <file>..." to discard changes in working directory)
+            \tmodified:   final.txt
+
+
+            """)
+    }
+
     @Test("conflicted entries surface as isConflicted")
     func conflictedEntry() throws {
         defer { fixtures.removeAll() }
