@@ -97,6 +97,8 @@ public struct StatusReport: Sendable {
     /// Whether the formats escape a path's bytes above 0x7f — the
     /// repository's `core.quotePath`.
     let quotePath: Bool
+    /// Whether a merge waits for its commit (`MERGE_HEAD` exists).
+    let isMerging: Bool
 
     /// Entries with index-side changes (conflicts excluded) — real
     /// git's "Changes to be committed" section.
@@ -195,7 +197,8 @@ extension Repository {
         return StatusReport(
             branchName: branchName, isUnborn: isUnborn,
             upstreamRef: upstreamRef, ahead: ahead, behind: behind,
-            entries: entries, quotePath: try quotesPaths())
+            entries: entries, quotePath: try quotesPaths(),
+            isMerging: FileManager.default.fileExists(atPath: gitDirPath + "MERGE_HEAD"))
     }
 
     private func upstreamShorthand(repo: OpaquePointer?, branch: String) throws -> String? {
@@ -356,8 +359,8 @@ extension StatusReport {
     }
 
     /// Real-git's verbose `git status` format, including branch line,
-    /// per-section headers + hint blocks, and the closing `nothing to
-    /// commit` line when applicable. Paths are quoted as in
+    /// per-section headers + hint blocks, and git's closing line when
+    /// there is nothing to commit yet. Paths are quoted as in
     /// ``shortFormat(branchHeader:)``, but not for a space alone.
     public func verboseFormat(palette: ColorPalette = .disabled) -> String {
         var out = "On branch \(palette.branch(branchName ?? "HEAD"))\n"
@@ -431,15 +434,22 @@ extension StatusReport {
             out += "\n"
         }
 
-        if isClean {
-            if isUnborn {
-                out += "\nnothing to commit (create/copy files and use \"git add\" to track)\n"
+        // Git prints a closing line only when there is nothing to commit
+        // yet. A merge can be committed once its conflicts are resolved,
+        // even with nothing staged. An empty unborn repository already ends
+        // with the blank line after `No commits yet`, so the closing line
+        // follows that directly.
+        let canCommit = !staged.isEmpty || (isMerging && conflicts.isEmpty)
+        if !canCommit {
+            if !unstaged.isEmpty || !conflicts.isEmpty {
+                out += "no changes added to commit (use \"git add\" and/or \"git commit -a\")\n"
+            } else if !untracked.isEmpty {
+                out += "nothing added to commit but untracked files present (use \"git add\" to track)\n"
+            } else if isUnborn {
+                out += "nothing to commit (create/copy files and use \"git add\" to track)\n"
             } else {
                 out += "nothing to commit, working tree clean\n"
             }
-        } else if staged.isEmpty && unstaged.isEmpty && conflicts.isEmpty {
-            // Untracked-only scenario.
-            out += "nothing added to commit but untracked files present (use \"git add\" to track)\n"
         }
         return out
     }

@@ -38,6 +38,15 @@ struct RepositoryStatusTests {
         var description: String { message }
     }
 
+    /// What the system git prints in the long format.
+    private func gitLongStatus(in dir: URL) throws -> String {
+        // Force the system git to print the `(use "git restore …")`
+        // hint lines we emit. CI runners with newer git (or with
+        // `advice.statusHints` disabled in /etc/gitconfig) suppress
+        // them by default, which would diverge from our output.
+        try runGit(["-c", "advice.statusHints=true", "status"], in: dir)
+    }
+
     private func makeRepoMixedState() throws -> URL {
         let dir = try fixtures.directory("StatusTests-\(UUID().uuidString)")
         try runGit(["init", "-b", "main"], in: dir)
@@ -122,12 +131,7 @@ struct RepositoryStatusTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let ours = try Repository.open(at: dir)
             .status().verboseFormat()
-        // Force the system git to print the `(use "git restore …")`
-        // hint lines we emit. CI runners with newer git (or with
-        // `advice.statusHints` disabled in /etc/gitconfig) suppress
-        // them by default, which would diverge from our output.
-        let theirs = try runGit(
-            ["-c", "advice.statusHints=true", "status"], in: dir)
+        let theirs = try gitLongStatus(in: dir)
         #expect(ours == theirs)
     }
 
@@ -140,6 +144,67 @@ struct RepositoryStatusTests {
             .status().shortFormat(branchHeader: true)
         let theirs = try runGit(["status", "-sb"], in: dir)
         #expect(ours == theirs)
+    }
+
+    // MARK: Closing line
+
+    /// Leaves the work tree changes asked for, none of them staged.
+    private func change(modified: Bool, untracked: Bool, in dir: URL) throws {
+        if modified {
+            try Change.edited.apply(in: dir)
+        }
+        if untracked {
+            try Data("untracked\n".utf8).write(to: dir.appendingPathComponent("untracked.txt"))
+        }
+    }
+
+    @Test("with nothing staged, the long format is git's up to its closing line",
+          arguments: [false, true], [false, true])
+    func closingLineParity(modified: Bool, untracked: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try change(modified: modified, untracked: untracked, in: dir)
+        let ours = try Repository.open(at: dir).status().verboseFormat()
+        let theirs = try gitLongStatus(in: dir)
+        #expect(ours == theirs)
+    }
+
+    @Test("the long format of an empty repository without commits is git's")
+    func emptyRepositoryParity() throws {
+        defer { fixtures.removeAll() }
+        let dir = try fixtures.directory("StatusTests-\(UUID().uuidString)")
+        try runGit(["init", "-b", "main"], in: dir)
+        let ours = try Repository.open(at: dir).status().verboseFormat()
+        let theirs = try gitLongStatus(in: dir)
+        #expect(ours == theirs)
+    }
+
+    @Test("with only a conflict, the long format closes with git's line")
+    func conflictClosingLine() throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try makeConflict(in: "draft.txt", of: dir)
+        let ours = try Repository.open(at: dir).status().verboseFormat()
+        let theirs = try gitLongStatus(in: dir)
+        // The last line only: further up git describes the merge, which GitKit doesn't.
+        #expect(ours.split(separator: "\n").last == theirs.split(separator: "\n").last)
+    }
+
+    @Test("a merge with its conflicts resolved can be committed, so git prints no closing line",
+          arguments: [false, true], [false, true])
+    func resolvedMergeParity(modified: Bool, untracked: Bool) throws {
+        defer { fixtures.removeAll() }
+        let dir = try makeRepoWithDraft()
+        try makeConflict(in: "draft.txt", of: dir)
+        // Resolved to what HEAD has, which leaves nothing staged.
+        try runGit(["checkout", "HEAD", "--", "draft.txt"], in: dir)
+        try change(modified: modified, untracked: untracked, in: dir)
+        let ours = try Repository.open(at: dir).status().verboseFormat()
+        let theirs = try gitLongStatus(in: dir)
+        // Git also describes the merge, which GitKit doesn't.
+        let merge = "All conflicts fixed but you are still merging.\n  (use \"git commit\" to conclude merge)\n\n"
+        #expect(theirs.contains(merge))
+        #expect(ours == theirs.replacingOccurrences(of: merge, with: ""))
     }
 
     // MARK: Moves
@@ -199,6 +264,19 @@ struct RepositoryStatusTests {
         try runGit(["add", "."], in: dir)
         try runGit(["commit", "-m", "init"], in: dir)
         return dir
+    }
+
+    /// Changes the tracked file `name` on `main` and on a branch, and merges the branch, which
+    /// leaves a conflict in the file.
+    private func makeConflict(in name: String, of dir: URL) throws {
+        let file = dir.appendingPathComponent(name)
+        try runGit(["checkout", "-b", "feat"], in: dir)
+        try Data("feat\n".utf8).write(to: file)
+        try runGit(["commit", "-am", "feat"], in: dir)
+        try runGit(["checkout", "main"], in: dir)
+        try Data("main\n".utf8).write(to: file)
+        try runGit(["commit", "-am", "main"], in: dir)
+        #expect(throws: Failure.self) { try runGit(["merge", "feat"], in: dir) }
     }
 
     @Test("moves, edits and type changes print as git prints them", arguments: Change.allCases)
@@ -324,7 +402,7 @@ struct RepositoryStatusTests {
         let dir = try makeRepoWithDraft()
         try runGit(["config", "core.quotePath", "\(quotePath)"], in: dir)
         // Contents that differ, so that each file is the source of its own rename only.
-        for name in ["a -> b.txt", "c\u{fc}.txt", "d\te.txt"] {
+        for name in ["a -> b.txt", "c\u{fc}.txt", "d\te.txt", "g.txt", "h.txt"] {
             try Data((1...40).map { "\(name) \($0)\n" }.joined().utf8).write(to: dir.appendingPathComponent(name))
         }
         try runGit(["add", "."], in: dir)
@@ -333,6 +411,8 @@ struct RepositoryStatusTests {
         // A space alone is quoted in the short format only, where it keeps ` -> ` unambiguous.
         try runGit(["mv", "a -> b.txt", "a.txt"], in: dir)
         try runGit(["mv", "c\u{fc}.txt", "c \u{fc}\\.txt"], in: dir)
+        try runGit(["mv", "g.txt", "g\"2\".txt"], in: dir)
+        try runGit(["mv", "h.txt", "h\n2.txt"], in: dir)
         try Data("edited\n".utf8).write(to: dir.appendingPathComponent("d\te.txt"))
         try Data("new\n".utf8).write(to: dir.appendingPathComponent("e\"f\".txt"))
         try runGit(["add", "e\"f\".txt"], in: dir)
@@ -340,10 +420,10 @@ struct RepositoryStatusTests {
         try Data("untracked\n".utf8).write(to: dir.appendingPathComponent("z\n.txt"))
 
         let report = try Repository.open(at: dir).status()
-        #expect(report.entries.count == 6)
+        #expect(report.entries.count == 8)
         let short = try runGit(["status", "--porcelain"], in: dir)
         #expect(report.shortFormat() == short)
-        let long = try runGit(["-c", "advice.statusHints=true", "status"], in: dir)
+        let long = try gitLongStatus(in: dir)
         #expect(report.verboseFormat() == long)
     }
 
@@ -353,14 +433,7 @@ struct RepositoryStatusTests {
         let dir = try makeRepoWithDraft()
         try runGit(["mv", "draft.txt", "draft\textra.txt"], in: dir)
         try runGit(["commit", "-m", "rename"], in: dir)
-        let draft = dir.appendingPathComponent("draft\textra.txt")
-        try runGit(["checkout", "-b", "feat"], in: dir)
-        try Data("feat\n".utf8).write(to: draft)
-        try runGit(["commit", "-am", "feat"], in: dir)
-        try runGit(["checkout", "main"], in: dir)
-        try Data("main\n".utf8).write(to: draft)
-        try runGit(["commit", "-am", "main"], in: dir)
-        #expect(throws: Failure.self) { try runGit(["merge", "feat"], in: dir) }
+        try makeConflict(in: "draft\textra.txt", of: dir)
 
         let report = try Repository.open(at: dir).status()
         #expect(report.conflictedEntries.map(\.path) == ["draft\textra.txt"])
