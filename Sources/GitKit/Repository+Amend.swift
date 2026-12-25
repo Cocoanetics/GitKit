@@ -257,7 +257,8 @@ extension Repository {
         return commit
     }
 
-    private var gitDirPath: String {
+    /// The git dir of this worktree, with a trailing slash.
+    var gitDirPath: String {
         git_repository_path(repo).map { String(cString: $0) } ?? ""
     }
 
