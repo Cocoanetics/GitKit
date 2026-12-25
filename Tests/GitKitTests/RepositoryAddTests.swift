@@ -62,18 +62,34 @@ struct RepositoryAddTests {
         #expect(staged == ["a.txt", "b.txt"])
     }
 
-    // Behavior coverage: this also passes with the original add_all implementation.
-    // The unstaged-deletion incident in #151 remains unreproduced.
-    @Test("add with empty paths commits moved, removed and modified files")
-    func addEverythingAfterMoveAndRemoval() throws {
+    /// The checkout to stage in: the repository's own, or a worktree GitKit linked to it.
+    enum Checkout: CaseIterable {
+        case primary, linkedWorktree
+    }
+
+    // Behavior coverage for #151, which happened in a linked worktree: staging everything
+    // includes the removals in either kind of checkout.
+    @Test("add with empty paths commits moved, removed and modified files", arguments: Checkout.allCases)
+    func addEverythingAfterMoveAndRemoval(in checkout: Checkout) throws {
         defer { fixtures.removeAll() }
-        let dir = try makeRepo()
+        let primary = try makeRepo()
+        try Data("---\nname: missioncontrol\n---\nCLI reference\n".utf8)
+            .write(to: primary.appendingPathComponent("SKILL.md"))
+        try Data("obsolete\n".utf8).write(to: primary.appendingPathComponent("obsolete.txt"))
+        try Data("before\n".utf8).write(to: primary.appendingPathComponent("modified.txt"))
+        try runGit(["add", "-A"], in: primary)
+        try runGit(["-c", "commit.gpgsign=false", "commit", "-qm", "initial"], in: primary)
+        let initial = try runGit(["rev-parse", "HEAD"], in: primary)
+
+        let dir: URL
+        switch checkout {
+        case .primary:
+            dir = primary
+        case .linkedWorktree:
+            dir = fixtures.url("linked")
+            try Repository.open(at: primary).worktreeAdd(path: dir, branch: "feature")
+        }
         let oldPath = dir.appendingPathComponent("SKILL.md")
-        try Data("---\nname: missioncontrol\n---\nCLI reference\n".utf8).write(to: oldPath)
-        try Data("obsolete\n".utf8).write(to: dir.appendingPathComponent("obsolete.txt"))
-        try Data("before\n".utf8).write(to: dir.appendingPathComponent("modified.txt"))
-        try runGit(["add", "-A"], in: dir)
-        try runGit(["-c", "commit.gpgsign=false", "commit", "-qm", "initial"], in: dir)
 
         let repo = try Repository.open(at: dir)
         let references = dir.appendingPathComponent("skills/missioncontrol/references")
@@ -97,6 +113,13 @@ struct RepositoryAddTests {
         #expect(try runGit(["show", "\(commit.sha):modified.txt"], in: dir) == "after\n")
         #expect(try runGit(["show", "\(commit.sha):skills/missioncontrol/references/mc-cli.md"],
                            in: dir) == "CLI reference\n")
+
+        if checkout == .linkedWorktree {
+            // Only the worktree's own index, branch and files changed.
+            #expect(commit.branchName == "feature")
+            #expect(try runGit(["rev-parse", "main"], in: primary) == initial)
+            #expect(try runGit(["status", "--porcelain"], in: primary).isEmpty)
+        }
     }
 
     @Test("add with explicit pathspec stages only that path")

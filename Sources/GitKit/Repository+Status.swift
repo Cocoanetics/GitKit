@@ -9,8 +9,8 @@ public struct StatusEntry: Sendable, Equatable {
     /// Repo-relative path. For renames this is the new path; the old
     /// path is in `oldPath`.
     public let path: String
-    /// Pre-rename path when `indexState`/`workdirState` is `.renamed`,
-    /// nil otherwise.
+    /// Pre-rename path when `indexState`/`workdirState` is `.renamed`
+    /// (the workdir side's when both are), nil otherwise.
     public let oldPath: String?
 
     /// HEAD ↔ index change — the staged side, `X` in short format.
@@ -37,6 +37,11 @@ public struct StatusEntry: Sendable, Equatable {
         /// File removed (`D`).
         case deleted
         /// Rename detected (`R`); `StatusEntry.oldPath` holds the source.
+        /// Like git's `R`, it doesn't say whether the content changed as
+        /// well. To find out, compare the two blobs: HEAD's at the old path
+        /// with the index's at the new one for `indexState`, the index's at
+        /// the old path with the new file for `workdirState`
+        /// (``Repository/indexedEntries()`` has the index's).
         case renamed
         /// File type flipped, e.g. regular file ↔ symlink (`T`).
         case typeChange
@@ -89,6 +94,9 @@ public struct StatusReport: Sendable {
     /// Every changed path libgit2 reported — staged, unstaged,
     /// untracked and conflicted alike; ignored files are excluded.
     public let entries: [StatusEntry]
+    /// Whether the formats escape a path's bytes above 0x7f — the
+    /// repository's `core.quotePath`.
+    let quotePath: Bool
 
     /// Entries with index-side changes (conflicts excluded) — real
     /// git's "Changes to be committed" section.
@@ -187,7 +195,7 @@ extension Repository {
         return StatusReport(
             branchName: branchName, isUnborn: isUnborn,
             upstreamRef: upstreamRef, ahead: ahead, behind: behind,
-            entries: entries)
+            entries: entries, quotePath: try quotesPaths())
     }
 
     private func upstreamShorthand(repo: OpaquePointer?, branch: String) throws -> String? {
@@ -232,10 +240,12 @@ extension Repository {
         let delta = dPtr.pointee
         let newPath = String(cString: delta.new_file.path
             ?? delta.old_file.path)
-        let oldPath: String? = {
-            guard delta.status == GIT_DELTA_RENAMED else { return nil }
-            return delta.old_file.path.map { String(cString: $0) }
-        }()
+        // A staged rename keeps its old path when the file changes again
+        // in the workdir, where the delta is then no rename.
+        let renamedDelta = [raw.index_to_workdir, raw.head_to_index]
+            .compactMap { $0?.pointee }
+            .first { $0.status == GIT_DELTA_RENAMED }
+        let oldPath = renamedDelta?.old_file.path.map { String(cString: $0) }
 
         // Funnel libgit2's status bitmask + each `GIT_STATUS_*` constant
         // through `UInt32(...)` so the bitwise math typechecks under
@@ -247,19 +257,21 @@ extension Repository {
         let untracked = (s & UInt32(GIT_STATUS_WT_NEW.rawValue)) != 0
             && (s & UInt32(0x7F)) == 0   // no index-side changes
 
-        // Map the libgit2 status bitmask to our two column states.
+        // Map the libgit2 status bitmask to our two column states. A file
+        // that was moved and edited has both the RENAMED and the MODIFIED
+        // bit: it is a rename, as in git.
         var index: StatusEntry.ChangeKind = .unchanged
         if      (s & UInt32(GIT_STATUS_INDEX_NEW.rawValue)) != 0       { index = .newFile }
+        else if (s & UInt32(GIT_STATUS_INDEX_RENAMED.rawValue)) != 0   { index = .renamed }
         else if (s & UInt32(GIT_STATUS_INDEX_MODIFIED.rawValue)) != 0  { index = .modified }
         else if (s & UInt32(GIT_STATUS_INDEX_DELETED.rawValue)) != 0   { index = .deleted }
-        else if (s & UInt32(GIT_STATUS_INDEX_RENAMED.rawValue)) != 0   { index = .renamed }
         else if (s & UInt32(GIT_STATUS_INDEX_TYPECHANGE.rawValue)) != 0{ index = .typeChange }
 
         var workdir: StatusEntry.ChangeKind = .unchanged
         if      (s & UInt32(GIT_STATUS_WT_NEW.rawValue)) != 0          { workdir = .newFile }
-        if      (s & UInt32(GIT_STATUS_WT_MODIFIED.rawValue)) != 0     { workdir = .modified }
+        if      (s & UInt32(GIT_STATUS_WT_RENAMED.rawValue)) != 0      { workdir = .renamed }
+        else if (s & UInt32(GIT_STATUS_WT_MODIFIED.rawValue)) != 0     { workdir = .modified }
         else if (s & UInt32(GIT_STATUS_WT_DELETED.rawValue)) != 0      { workdir = .deleted }
-        else if (s & UInt32(GIT_STATUS_WT_RENAMED.rawValue)) != 0      { workdir = .renamed }
         else if (s & UInt32(GIT_STATUS_WT_TYPECHANGE.rawValue)) != 0   { workdir = .typeChange }
 
         return StatusEntry(
@@ -283,8 +295,19 @@ extension StatusReport {
         return parts
     }
 
+    /// A path as git's status writes it: in double quotes with C escapes
+    /// when it holds a special character, and with `quoteSpaces` (the
+    /// short format) also when it holds a space.
+    private func quoted(_ path: String, quoteSpaces: Bool = false) -> String {
+        Repository.quotedPath(Array(path.utf8), quotePath: quotePath, quoteSpaces: quoteSpaces)
+    }
+
     /// Real-git's `--short` / `--porcelain` format: `XY <path>` per
-    /// entry. With `branchHeader: true`, prepend a `## <branch>` line
+    /// entry, `XY <old path> -> <path>` for a rename. As in git, a path
+    /// with a space or a special character (by default also a non-ASCII
+    /// one, see `core.quotePath`) is in double quotes, with C escapes, so
+    /// that every entry stays on one line. With
+    /// `branchHeader: true`, prepend a `## <branch>` line
     /// (with `...<upstream> [ahead N, behind M]` when an upstream
     /// is configured).
     public func shortFormat(branchHeader: Bool = false) -> String {
@@ -318,14 +341,24 @@ extension StatusReport {
                 x = e.indexState.letter
                 y = e.workdirState.letter
             }
-            out += "\(x)\(y) \(e.path)\n"
+            let source = e.oldPath.map { quoted($0, quoteSpaces: true) + " -> " } ?? ""
+            out += "\(x)\(y) \(source)\(quoted(e.path, quoteSpaces: true))\n"
         }
         return out
     }
 
+    /// One line of a verbose section: the label, padded to git's column,
+    /// and the path (both paths for a rename).
+    private func changeLine(_ kind: StatusEntry.ChangeKind, _ entry: StatusEntry) -> String {
+        let label = "\(kind.verboseLabel):".padding(toLength: 12, withPad: " ", startingAt: 0)
+        guard kind == .renamed, let oldPath = entry.oldPath else { return label + quoted(entry.path) }
+        return "\(label)\(quoted(oldPath)) -> \(quoted(entry.path))"
+    }
+
     /// Real-git's verbose `git status` format, including branch line,
     /// per-section headers + hint blocks, and the closing `nothing to
-    /// commit` line when applicable.
+    /// commit` line when applicable. Paths are quoted as in
+    /// ``shortFormat(branchHeader:)``, but not for a space alone.
     public func verboseFormat(palette: ColorPalette = .disabled) -> String {
         var out = "On branch \(palette.branch(branchName ?? "HEAD"))\n"
         if isUnborn {
@@ -365,14 +398,7 @@ extension StatusReport {
             out += "Changes to be committed:\n"
             out += "  (use \"git restore --staged <file>...\" to unstage)\n"
             for e in staged {
-                let label = e.indexState.verboseLabel
-                let line: String
-                if e.indexState == .renamed, let oldPath = e.oldPath {
-                    line = "\(label):   \(oldPath) -> \(e.path)"
-                } else {
-                    line = "\(label):   \(e.path)"
-                }
-                out += "\t\(palette.staged(line))\n"
+                out += "\t\(palette.staged(changeLine(e.indexState, e)))\n"
             }
             out += "\n"
         }
@@ -382,8 +408,7 @@ extension StatusReport {
             out += "  (use \"git add <file>...\" to update what will be committed)\n"
             out += "  (use \"git restore <file>...\" to discard changes in working directory)\n"
             for e in unstaged {
-                let label = e.workdirState.verboseLabel
-                out += "\t\(palette.unstaged("\(label):   \(e.path)"))\n"
+                out += "\t\(palette.unstaged(changeLine(e.workdirState, e)))\n"
             }
             out += "\n"
         }
@@ -392,7 +417,7 @@ extension StatusReport {
             out += "Unmerged paths:\n"
             out += "  (use \"git add <file>...\" to mark resolution)\n"
             for e in conflicts {
-                out += "\t\(palette.unstaged("both modified:   \(e.path)"))\n"
+                out += "\t\(palette.unstaged("both modified:   \(quoted(e.path))"))\n"
             }
             out += "\n"
         }
@@ -401,7 +426,7 @@ extension StatusReport {
             out += "Untracked files:\n"
             out += "  (use \"git add <file>...\" to include in what will be committed)\n"
             for e in untracked {
-                out += "\t\(palette.unstaged(e.path))\n"
+                out += "\t\(palette.unstaged(quoted(e.path)))\n"
             }
             out += "\n"
         }

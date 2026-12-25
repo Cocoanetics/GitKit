@@ -6,14 +6,18 @@ import CGitKit
 
 extension Repository {
 
-    /// A path as git writes it in a diff summary (quote_c_style): in
-    /// double quotes with C escapes when it holds a control character, a
-    /// quote or a backslash, or, with core.quotePath, a byte above 0x7f.
-    static func quotedPath(_ path: [UInt8], quotePath: Bool = true) -> String {
+    /// A path as git writes it in a diff summary or a status
+    /// (quote_c_style): in double quotes with C escapes when it holds a
+    /// control character, a quote or a backslash, or, with core.quotePath,
+    /// a byte above 0x7f. With `quoteSpaces`, one with a space is in
+    /// quotes too, as in git's short status (QUOTE_PATH_QUOTE_SP).
+    static func quotedPath(_ path: [UInt8], quotePath: Bool = true, quoteSpaces: Bool = false) -> String {
         func needsQuote(_ byte: UInt8) -> Bool {
             byte < 0x20 || byte == 0x22 || byte == 0x5C || byte == 0x7F || (quotePath && byte >= 0x80)
         }
-        guard path.contains(where: needsQuote) else { return String(decoding: path, as: UTF8.self) }
+        guard path.contains(where: needsQuote) || (quoteSpaces && path.contains(0x20)) else {
+            return String(decoding: path, as: UTF8.self)
+        }
         let escapes: [UInt8: String] = [0x07: "\\a", 0x08: "\\b", 0x09: "\\t", 0x0A: "\\n", 0x0B: "\\v",
                                         0x0C: "\\f", 0x0D: "\\r", 0x22: "\\\"", 0x5C: "\\\\"]
         var out: [UInt8] = [0x22]
